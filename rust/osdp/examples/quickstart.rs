@@ -165,6 +165,58 @@ fn status(pd: &mut Pd) {
     );
 }
 
+// ---- README: Several PDs on one line ---------------------------------
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+/// One PD's view of the shared line: it reads from its own inbox and
+/// writes straight to the UART.
+struct BusPort {
+    inbox: Rc<RefCell<VecDeque<u8>>>,
+}
+
+impl Transport for BusPort {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let mut inbox = self.inbox.borrow_mut();
+        let n = buf.len().min(inbox.len());
+        for (dst, byte) in buf.iter_mut().zip(inbox.drain(..n)) {
+            *dst = byte;
+        }
+        n
+    }
+    fn write(&mut self, buf: &[u8]) -> usize {
+        uart_write(buf) // one UART, shared by every PD
+    }
+    fn now_ms(&mut self) -> Option<u32> {
+        Some(millis())
+    }
+}
+
+fn several_pds() -> ! {
+    let mut pds = Vec::new();
+    for address in [0x10, 0x11, 0x12, 0x13] {
+        // each address unique on the line
+        let inbox = Rc::new(RefCell::new(VecDeque::new()));
+        let mut pd = Pd::new(address);
+        pd.set_transport(BusPort {
+            inbox: inbox.clone(),
+        });
+        pd.set_command_handler(Reader);
+        pds.push((pd, inbox));
+    }
+
+    let mut rx = [0u8; 256];
+    loop {
+        let n = uart_read(&mut rx); // read the UART once per pass...
+        for (pd, inbox) in pds.iter_mut() {
+            inbox.borrow_mut().extend(&rx[..n]); // ...give every PD the same bytes
+            pd.tick();
+        }
+    }
+}
+
 // ---- README: Driving PDs from an ACU ---------------------------------
 
 use osdp_embedded::acu::{ReplyEvent, ReplyHandler};
