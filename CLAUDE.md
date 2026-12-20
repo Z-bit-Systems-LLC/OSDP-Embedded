@@ -704,6 +704,20 @@ that aren't explicit in the spec:
   state is settled before either callback runs and nothing touches the
   slot after (`acu/src/acu_sc.c::osdp_acu_internal_terminate_sc_on_nak`).
 
+## Line turnaround (spec 5.7) is the transport's job
+
+Spec 5.7 requires two characters of idle line (20 bit-times at 8-N-1,
+2.08 ms at 9600) before a device drives the channel. The PD replies in the
+tick that completes a command, often microseconds later, so the wait has to
+happen somewhere — and it is **in the transport `write()`, not the
+library**. The core cannot sleep and keeps only a millisecond clock, too
+coarse to time 174 µs at 115200. Deferring the reply to a later tick was
+considered and not taken. The obligation is documented on both transport
+structs and in `docs/PD_GUIDE.md`. Every transmitting tool implements it:
+`tools/osdp-pd-mock` and `tools/osdp-acu-mock` time it from the last read
+that returned bytes (`serial_*.c`), and `tools/osdp-mcp` sleeps it before
+every write. A new transport should do the same.
+
 ## Out of scope (do not introduce without explicit user approval)
 
 - Dynamic memory allocation anywhere in `core/`, `pd/`, or `acu/`.

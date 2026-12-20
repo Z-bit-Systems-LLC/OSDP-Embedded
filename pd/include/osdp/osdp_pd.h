@@ -95,7 +95,16 @@ typedef struct osdp_pd_transport {
     /* Write all `len` bytes from `buf`. Implementations may block
      * briefly to enqueue into a UART driver, but should not stall the
      * caller indefinitely. Returns the number of bytes accepted; the
-     * PD treats a short write as a transmission error. */
+     * PD treats a short write as a transmission error.
+     *
+     * Spec 5.7 requires two characters of idle line — 20 bit-times at
+     * 8-N-1, 2.08 ms at 9600 baud — before a device drives the channel.
+     * The PD replies in the tick that completes a command, which on a
+     * fast MCU is microseconds after its last byte, so on RS-485 the
+     * write must first wait until that long has passed since the last
+     * byte received. The library cannot sleep and keeps only a
+     * millisecond clock, so this is the transport's job. See
+     * "osdp_pd_set_transport" in docs/PD_GUIDE.md. */
     int (*write)(void *user, const uint8_t *buf, size_t len);
 
     /* Monotonic millisecond clock. Optional; if NULL, online/offline

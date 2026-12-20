@@ -188,6 +188,13 @@ _Static_assert(OSDP_ACU_INTERCHAR_TIMEOUT_MS < OSDP_ACU_REPLY_TIMEOUT_MS,
 
 typedef struct osdp_acu_transport {
     int      (*read)(void *user, uint8_t *buf, size_t cap);
+    /* Spec 5.7: the line must have been idle for two characters — 20
+     * bit-times at 8-N-1, 2.08 ms at 9600 baud — before a device drives
+     * it. A command sent long after the last reply meets that anyway; one
+     * sent from inside a reply or SC-event callback (a re-handshake on
+     * SESSION_LOST, say) may not. The library cannot sleep, so on RS-485
+     * the write waits out whatever is left of that time since the last
+     * byte received. tools/osdp-acu-mock/serial_*.c show one way. */
     int      (*write)(void *user, const uint8_t *buf, size_t len);
     /* Optional. If NULL, timeout/online-tracking is disabled and replies
      * are processed eagerly without any deadline. */

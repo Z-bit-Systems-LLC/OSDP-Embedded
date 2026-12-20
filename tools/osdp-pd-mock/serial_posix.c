@@ -34,7 +34,19 @@
 
 struct serial_ctx {
     int fd;
+
+    /* Spec 5.7 idle-line guard: the line rate, and the CLOCK_MONOTONIC time
+     * in nanoseconds of the last read that returned bytes (0 until one has). */
+    unsigned int baud;
+    uint64_t     last_rx_ns;
 };
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000U + (uint64_t)ts.tv_nsec;
+}
 
 /* ---- Transport callbacks --------------------------------------------- */
 
@@ -48,13 +60,54 @@ static int posix_read(void *user, uint8_t *buf, size_t cap)
          * any other error we treat as "nothing to read this tick". */
         return 0;
     }
+    if (n > 0) {
+        ctx->last_rx_ns = monotonic_ns();
+    }
     return (int)n;
+}
+
+/* Spec 5.7: "The transmitting device shall guarantee an equivalent of two
+ * UTF-8 characters idle time before it may access the communication
+ * channel", so an RS-485 converter can sense the line has gone idle and turn
+ * around. The state machine replies in the same tick that completes the
+ * command, which on a fast host is microseconds after its last byte — inside
+ * the 2.08 ms that two 8-N-1 characters take at 9600 baud. OSDP.Net's PD,
+ * replying a median 71 us after each command, saw a Mercury panel retransmit
+ * about a quarter of them.
+ *
+ * The wait is measured from the last read that returned bytes. Those bytes
+ * reached the driver no later than that read, so the line has been idle at
+ * least this long by the time the reply starts — USB latency on either side
+ * only adds to it. A write long after the last byte (the next command of a
+ * polling cycle) does not wait at all, and nor does a frame's second
+ * write(), since nothing has been received in between. */
+#define SERIAL_IDLE_BITS 20U   /* 2 characters x 10 bits (8-N-1) */
+
+static void wait_for_idle_line(const serial_ctx_t *ctx)
+{
+    if (ctx->last_rx_ns == 0U || ctx->baud == 0U) {
+        return;
+    }
+    const uint64_t deadline = ctx->last_rx_ns +
+        (uint64_t)SERIAL_IDLE_BITS * 1000000000U / ctx->baud;
+    for (;;) {
+        const uint64_t now = monotonic_ns();
+        if (now >= deadline) {
+            return;
+        }
+        const uint64_t left = deadline - now;
+        struct timespec ts;
+        ts.tv_sec  = (time_t)(left / 1000000000U);
+        ts.tv_nsec = (long)(left % 1000000000U);
+        (void)nanosleep(&ts, NULL);
+    }
 }
 
 static int posix_write(void *user, const uint8_t *buf, size_t len)
 {
     serial_ctx_t *ctx = (serial_ctx_t *)user;
     if (ctx == NULL || ctx->fd < 0) return 0;
+    wait_for_idle_line(ctx);
     /* O_NONBLOCK means write() can return short. The PD treats a
      * short write as a transmission error; for a serial terminal at
      * 9600 bps with frames under 256 bytes we don't expect to hit
@@ -162,7 +215,8 @@ serial_ctx_t *serial_open(const char *port_name,
         close(fd);
         return NULL;
     }
-    ctx->fd = fd;
+    ctx->fd   = fd;
+    ctx->baud = baud;
 
     transport->read   = posix_read;
     transport->write  = posix_write;
@@ -209,6 +263,7 @@ bool serial_set_baud(serial_ctx_t *ctx, unsigned int baud,
                                            "tcsetattr: %s", strerror(errno));
         return false;
     }
+    ctx->baud = baud;   /* the idle guard follows the new rate */
     return true;
 }
 
