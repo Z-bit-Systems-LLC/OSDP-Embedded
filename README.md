@@ -465,6 +465,17 @@ evaluating each file-transfer fragment, or honoring `osdp_KEEPACTIVE`. See the
 [PD guide](https://github.com/Z-bit-Systems-LLC/OSDP-Embedded/blob/main/docs/PD_GUIDE.md)
 for each hook's contract.
 
+### Several PDs on one line
+
+One device can answer as several PDs on one RS-485 line, each on its own address.
+Each PD is an independent `osdp_pd_t`. Your code reads the UART once per pass,
+hands the same bytes to every PD's transport, and lets them share the UART for
+writing. Each PD answers only its own address. The
+[PD guide](https://github.com/Z-bit-Systems-LLC/OSDP-Embedded/blob/main/docs/PD_GUIDE.md#several-pds-on-one-line)
+has the bus layer in C, and what each PD must not share: address, PDID, keys, and
+buffers. It also covers the settings the line does share: baud rate and the
+broadcast address.
+
 ## Testing and Development
 
 ### Building and testing
