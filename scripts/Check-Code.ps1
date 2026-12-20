@@ -25,7 +25,7 @@
         8. cargo test   --release     (workspace)
         9. cargo run    --example loopback
        10. cargo run    --example loopback_sc
-       11. cargo run    --example loopback_sc2
+       11. cargo run    --example loopback_osdp3
 
     The manifest gate runs first and unconditionally: it needs no
     toolchain, so -SkipC / -SkipRust still leave it enforced.
@@ -319,15 +319,15 @@ try {
                 cargo run --manifest-path $rustToml --release --example loopback_sc
             } | Out-Null
 
-            Invoke-Gate 'cargo run --example loopback_sc2' {
-                cargo run --manifest-path $rustToml --release --example loopback_sc2
+            Invoke-Gate 'cargo run --example loopback_osdp3' {
+                cargo run --manifest-path $rustToml --release --example loopback_osdp3
             } | Out-Null
         }
         else {
             Skip-Gate 'cargo test --workspace --release' 'build failed'
             Skip-Gate 'cargo run --example loopback'      'build failed'
             Skip-Gate 'cargo run --example loopback_sc'   'build failed'
-            Skip-Gate 'cargo run --example loopback_sc2'  'build failed'
+            Skip-Gate 'cargo run --example loopback_osdp3'  'build failed'
         }
     }
 }

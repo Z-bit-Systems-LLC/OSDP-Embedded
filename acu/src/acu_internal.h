@@ -71,12 +71,12 @@ void osdp_acu_internal_deliver_reply(osdp_acu_t          *acu,
                                      const uint8_t       *payload,
                                      size_t               payload_len);
 
-/* ---- Secure Channel 2 (parallel to the SC1 helpers above) ------------- */
+/* ---- OSDP 3 (parallel to the OSDP 2 helpers above) ------------- */
 
-/* Whether the ACU + slot have the SC2 config needed to start a
- * handshake (SC2 crypto vtable with the required callbacks + a per-PD
+/* Whether the ACU + slot have the OSDP 3 config needed to start a
+ * handshake (OSDP 3 crypto vtable with the required callbacks + a per-PD
  * 32-byte SCBK). */
-bool osdp_acu_internal_sc2_configured(const osdp_acu_t          *acu,
+bool osdp_acu_internal_osdp3_configured(const osdp_acu_t          *acu,
                                       const osdp_acu_pd_slot_t  *slot);
 
 /* Build CHLNG (SCS_21) into acu->tx_buf and send it, advancing the
@@ -97,15 +97,15 @@ void osdp_acu_internal_handle_rmac_i2(osdp_acu_t          *acu,
                                       osdp_acu_pd_slot_t  *slot,
                                       const osdp_frame_t  *frame);
 
-/* Tear down an SC2 session (or abort a handshake), fire the matching
- * event, and reset the slot's SC2 fields to IDLE. */
-void osdp_acu_internal_terminate_sc2(osdp_acu_t          *acu,
+/* Tear down an OSDP 3 session (or abort a handshake), fire the matching
+ * event, and reset the slot's OSDP 3 fields to IDLE. */
+void osdp_acu_internal_terminate_osdp3(osdp_acu_t          *acu,
                                      osdp_acu_pd_slot_t  *slot);
 
-/* Handle an inbound SCS_26 / SCS_28 reply on an ESTABLISHED SC2 slot:
+/* Handle an inbound SCS_26 / SCS_28 reply on an ESTABLISHED OSDP 3 slot:
  * GCM-verify + decrypt, deliver the plaintext via reply_cb. On auth
  * failure, terminates the session. */
-void osdp_acu_internal_handle_sc2_reply(osdp_acu_t          *acu,
+void osdp_acu_internal_handle_osdp3_reply(osdp_acu_t          *acu,
                                         osdp_acu_pd_slot_t  *slot,
                                         const osdp_frame_t  *frame);
 

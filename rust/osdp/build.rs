@@ -127,10 +127,10 @@ fn main() {
         "core/src/sc/session.c",
         "core/src/sc/wrap.c",
         // core: secure-channel 2 primitives (AES-256-GCM / KMAC256)
-        "core/src/sc2/keys.c",
-        "core/src/sc2/crypto.c",
-        "core/src/sc2/session.c",
-        "core/src/sc2/wrap.c",
+        "core/src/osdp3/keys.c",
+        "core/src/osdp3/crypto.c",
+        "core/src/osdp3/session.c",
+        "core/src/osdp3/wrap.c",
     ];
 
     // Cargo sets `CARGO_FEATURE_<NAME>` for every active feature.
@@ -144,12 +144,12 @@ fn main() {
         sources.push("pd/src/pd_dispatch.c");
         sources.push("pd/src/pd_pdcap.c");
         sources.push("pd/src/pd_sc.c");
-        sources.push("pd/src/pd_sc2.c");
+        sources.push("pd/src/pd_osdp3.c");
     }
     if acu_enabled {
         sources.push("acu/src/acu.c");
         sources.push("acu/src/acu_sc.c");
-        sources.push("acu/src/acu_sc2.c");
+        sources.push("acu/src/acu_osdp3.c");
     }
 
     let mut build = cc::Build::new();

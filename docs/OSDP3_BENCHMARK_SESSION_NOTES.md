@@ -1,6 +1,6 @@
-# SC2 Benchmark bring-up — session notes (updated 2026-08-11)
+# OSDP 3 Benchmark bring-up — session notes (updated 2026-08-11)
 
-Working notes for the live SC2 Benchmark investigation, written to be picked up
+Working notes for the live OSDP 3 Benchmark investigation, written to be picked up
 cold. Covers what shipped, what the hardware turned out to be doing, and the
 57600 baud anomaly — which turned out to be our own spec-5.8 timeout and is
 now fixed (§5).
@@ -15,18 +15,18 @@ overall plan; this file is the record of a specific debugging arc.
 | Branch | Head | Remote |
 | --- | --- | --- |
 | `main` | `7e7ec0a` fix(pd): size the spec 5.8 timeout for transports that batch their RX | pushed, in sync |
-| `feature/osdp-sc2` | `3e535b5` docs: bring the SC2 benchmark notes' repo-state section up to date | pushed, in sync |
+| `feature/osdp3` | `3e535b5` docs: bring the SC2 benchmark notes' repo-state section up to date | pushed, in sync |
 
 `fix-short-write` was verified merged into `main` and deleted.
 
 **`pair-conformance` is gone** (2026-08-11). It was a strict superset of
-`feature/osdp-sc2` — it had absorbed that branch three times and sc2 had
+`feature/osdp3` — it had absorbed that branch three times and osdp3 had
 nothing it lacked — so consolidating was a fast-forward, not a merge, and the
 two heads were byte-identical before the branch was deleted. All pairing,
-tooling and benchmark work now lives on `feature/osdp-sc2`, which is where
+tooling and benchmark work now lives on `feature/osdp3`, which is where
 performance testing runs.
 
-The `main` → sc2 merge of the 5.8 fix was clean: it touches `osdp_types.h`,
+The `main` → osdp3 merge of the 5.8 fix was clean: it touches `osdp_types.h`,
 `core/CMakeLists.txt` and the `osdp_pd.h` timeout block, none of which the
 pairing work had diverged in.
 
@@ -67,7 +67,7 @@ buffer per tick so a transport that never runs dry cannot spin.
 `osdp_pd_t` grew two fields; `rust/osdp/src/sys.rs` was updated in step and the
 layout guard passes.
 
-**Verification.** 26/26 on `main`, 37/37 on the merged SC2 tree, Rust suite
+**Verification.** 26/26 on `main`, 37/37 on the merged OSDP 3 tree, Rust suite
 green. The three new PD tests were confirmed to *fail* with the fix neutered —
 not merely assumed to cover it.
 
@@ -125,7 +125,7 @@ Full benchmark, `--acu-receive-size 1440`, 38400 baud, default 512-byte build:
 | --- | --- |
 | 0 — interrogation | ID 64 ms, CAP 40 ms, ACURXSIZE 45 ms; PDCAP fn 10 = 512 → ACU sends 498 B fragments |
 | 1 — pairing | **1/1, 6738 ms** |
-| 2 — SC2 init | **5/5**, min 623 ms, median 810 ms |
+| 2 — OSDP 3 init | **5/5**, min 623 ms, median 810 ms |
 
 Pairing timing profile (6738 ms total): message 1 on the wire 2943 ms (43.7%),
 message 2 2376 ms (35.3%), message 3 1367 ms (20.3%). ML-KEM keygen + ML-DSA
@@ -284,8 +284,8 @@ and on a USB bridge those are within 2× of each other.
 ### 5.6 Fixed — `OSDP_BUFFERED_TRANSPORT`
 
 Committed to `main` as `7e7ec0a` and merged forward through
-`feature/osdp-sc2` (clean). The now-deleted `pair-conformance` branch carried it
-too, and was folded back into sc2 by fast-forward the same day.
+`feature/osdp3` (clean). The now-deleted `pair-conformance` branch carried it
+too, and was folded back into osdp3 by fast-forward the same day.
 
 A compile-time flag selects between the two defaults:
 
@@ -315,7 +315,7 @@ Three decisions worth recording:
   spec 5.8's 20 ms is written for.
 
 Verified: 12/12 pairing trials across 38400/57600/115200/230400 with zero
-aborts; tests 44/44 on the sc2 tree and 31/31 on `main`, each with the
+aborts; tests 44/44 on the osdp3 tree and 31/31 on `main`, each with the
 flag and without.
 
 **Still wanted: a regression test for a batching transport** — feed one frame
@@ -394,7 +394,7 @@ to our stack) is in this session's scratchpad at `ControlPd/`. Rebuild with
 `dotnet build ControlPd.csproj -c Release`. Two things it must do, both learned
 the hard way:
 
-- Supply a 32-byte `SecurityKey` placeholder — `SC2PdMessageSecureChannel`
+- Supply a 32-byte `SecurityKey` placeholder — `OSDP3PdMessageSecureChannel`
   throws without one even though pairing is about to derive the real key.
 - **Wait ~15 s after `OnScbkEstablished` before `StopListening`.** That callback
   fires when the PD has derived the key, *before* it sends the confirmation the
@@ -437,11 +437,11 @@ fragment sizes.
    `Device` NAKs `osdp_ACURXSIZE` as an unknown command. The full, correct
    handling exists only in the sample `src/PDConsole/PDDevice.cs`. Planned fix
    was to lift it into the base class on their `main` and merge to their
-   `feature/osdp-sc2`, then derive `PairingReplyFragmentSize` (hardcoded 128,
+   `feature/osdp3`, then derive `PairingReplyFragmentSize` (hardcoded 128,
    `Device.cs:35`) from it. **Not started**; their repo is untouched and on
-   `feature/osdp-sc2`.
+   `feature/osdp3`.
 7. **Two other OSDP.Net defects** surfaced by the control PD, unreported:
-   `SC2PdMessageSecureChannel` requiring a 32-byte key before pairing derives
+   `OSDP3PdMessageSecureChannel` requiring a 32-byte key before pairing derives
    one, and `SerialPortOsdpConnection.WriteAsync` throwing `NullReferenceException`
    if the port closes mid-reply.
 8. **§2.2 thumbprint-by-reference credentials** — unstarted. **§2.1 validity

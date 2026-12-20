@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* A C509 certificate produced by OSDP.Net feature/osdp-sc2, issued by
+/* A C509 certificate produced by OSDP.Net feature/osdp3, issued by
  * CertificateAuthority.Demo() to DeviceIdentity("Z-bit Systems",
  * "ACU-Benchmark", "BENCH-0001") via PairingCredentials.Generate.
  *

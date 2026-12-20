@@ -38,7 +38,7 @@ extern "C" {
 #define OSDP_REPLY_MFGERRR   0x84U
 #define OSDP_REPLY_MFGREP    0x90U
 #define OSDP_REPLY_XRD       0xB1U
-/* osdp_PAIRR — SC2 asymmetric device pairing (PD -> ACU). Experimental /
+/* osdp_PAIRR — OSDP 3 asymmetric device pairing (PD -> ACU). Experimental /
  * NOT SIA-assigned; see osdp_pair.h and docs/pairing-design.md. */
 #define OSDP_REPLY_PAIRR     0x8AU
 

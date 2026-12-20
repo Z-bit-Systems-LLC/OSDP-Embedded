@@ -105,7 +105,7 @@ osdp_status_t osdp_frame_decode(const uint8_t *buf, size_t len,
         if (tag > 0) {
             if (payload_len < tag) {
                 /* A MAC-bearing SCB type requires at least `tag` bytes
-                 * (4 for SC1 SCS_15..18, 16 for SC2 SCS_25..28) after
+                 * (4 for OSDP 2 SCS_15..18, 16 for OSDP 3 SCS_25..28) after
                  * the code byte. Anything shorter is a malformed frame. */
                 return OSDP_ERR_BAD_PAYLOAD;
             }
@@ -310,7 +310,7 @@ osdp_status_t osdp_frame_build(const osdp_frame_t *in,
     }
 
     /* Validate MAC presence vs SCB type. MAC-bearing SCB types
-     * (SC1 SCS_15..18 → 4 bytes, SC2 SCS_25..28 → 16 bytes) require a
+     * (OSDP 2 SCS_15..18 → 4 bytes, OSDP 3 SCS_25..28 → 16 bytes) require a
      * MAC of the matching length; other SCB types (or no SCB at all)
      * must not carry one. */
     const size_t mac_needed =
@@ -394,7 +394,7 @@ osdp_status_t osdp_frame_build(const osdp_frame_t *in,
         off += in->payload_len;
     }
 
-    /* Trailing MAC / GCM tag (SC1 SCS_15..18 or SC2 SCS_25..28),
+    /* Trailing MAC / GCM tag (OSDP 2 SCS_15..18 or OSDP 3 SCS_25..28),
      * before integrity bytes. */
     if (mac_total > 0) {
         (void)memcpy(&f[off], in->mac, mac_total);

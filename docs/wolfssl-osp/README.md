@@ -74,7 +74,7 @@ Build with `-DWOLFSSL_USER_SETTINGS`, and include at least:
 #define HAVE_AES_ECB        /* wc_AesEcbEncrypt / wc_AesEcbDecrypt */
 /* AES decryption is on unless NO_AES_DECRYPT is defined; don't define it. */
 #define NO_AES_192          /* optional: OSDP uses AES-128 only */
-#define NO_AES_256          /* optional — but NOT with SC2, which is AES-256 */
+#define NO_AES_256          /* optional — but NOT with OSDP 3, which is AES-256 */
 /* The DRBG needs a seed source. On bare metal, provide one, for example: */
 /* #define CUSTOM_RAND_GENERATE_BLOCK  my_hw_trng_generate_block       */
 ```
@@ -163,16 +163,16 @@ Design notes:
   Sending AES to a secure element would need a device-ID parameter, which is
   easy to add.
 
-## SC2 and asymmetric pairing
+## OSDP 3 and asymmetric pairing
 
-On the SC2 line (`feature/osdp-sc2`), `ports/wolfcrypt` also binds the two
-newer HALs: `osdp_sc2_crypto_t` for Secure Channel 2 (the quantum-resistant
+On the OSDP 3 line (`feature/osdp3`), `ports/wolfcrypt` also binds the two
+newer HALs: `osdp3_crypto_t` for OSDP 3 (the quantum-resistant
 channel) and `osdp_pair_crypto_t` for certificate-based pairing, which derives
-the SC2 key (see [`../pairing-design.md`](../pairing-design.md)).
+the OSDP 3 key (see [`../pairing-design.md`](../pairing-design.md)).
 
 | Port | Vtable members | wolfCrypt API |
 | --- | --- | --- |
-| `osdp_sc2_wolfcrypt` | `aes256_gcm_encrypt` / `_decrypt` | `wc_AesGcmSetKey` + `wc_AesGcmEncrypt` / `wc_AesGcmDecrypt` |
+| `osdp3_wolfcrypt` | `aes256_gcm_encrypt` / `_decrypt` | `wc_AesGcmSetKey` + `wc_AesGcmEncrypt` / `wc_AesGcmDecrypt` |
 | | `aes256_ecb_encrypt` | `wc_AesEcbEncrypt`, or `wc_AesEncryptDirect` without `HAVE_AES_ECB` |
 | | `rand_bytes` (opt-in) | `wc_RNG_GenerateBlock` |
 | | `kmac256` | `wc_Kmac256Hash` (wolfSSL 5.9.4+ with `WOLFSSL_KMAC`), otherwise the caller's — see below |
@@ -183,14 +183,14 @@ the SC2 key (see [`../pairing-design.md`](../pairing-design.md)).
 
 **KMAC256 needs wolfSSL 5.9.4 or later.** KMAC and cSHAKE (NIST SP 800-185)
 arrived in 5.9.4 (wolfSSL PR #10888), enabled with `WOLFSSL_KMAC`. When the
-build has it, the header defines `OSDP_SC2_WOLFCRYPT_HAS_KMAC` as 1 and
-`osdp_sc2_wolfcrypt_aes256()` binds `kmac256` along with the AES members.
+build has it, the header defines `OSDP3_WOLFCRYPT_HAS_KMAC` as 1 and
+`osdp3_wolfcrypt_aes256()` binds `kmac256` along with the AES members.
 Against an older wolfSSL (5.8.x, 5.9.2), or with KMAC switched off, the macro
 is 0 and the setter leaves `kmac256` for the caller to bind. In that case the
 tests use `vendor/tiny-kmac`. The ESP-IDF component registry is at 5.8.2 as of
 this writing, so an ESP-IDF project needs wolfSSL from git to get KMAC.
 
-### wolfSSL build for SC2 + pairing
+### wolfSSL build for OSDP 3 + pairing
 
 wolfSSL 5.9 (CMake):
 
@@ -209,7 +209,7 @@ references `GetCA` / `GetCAByName`, which live in the TLS layer that
 crypto-only drops. This was seen with both MSVC and GNU ld. wolfSSL 5.8's
 CMake build has no ML-DSA switch at all, so use `user_settings.h` there.
 
-`user_settings.h` (for example, the ESP-IDF component), in addition to the SC1
+`user_settings.h` (for example, the ESP-IDF component), in addition to the OSDP 2
 settings above:
 
 ```c
@@ -241,28 +241,28 @@ ML-DSA-44 signing and verification, HKDF or AES-GCM is missing. KMAC is
 optional, and its absence just means the caller supplies `kmac256`. Tested
 against wolfSSL 5.8.2 (`user_settings.h`), 5.9.2 and 5.9.4 (CMake).
 
-CMake targets: `osdp::port_sc2_wolfcrypt` always builds with the option.
+CMake targets: `osdp::port_osdp3_wolfcrypt` always builds with the option.
 `osdp::port_pair_wolfcrypt` builds only when the installed wolfSSL's
 `options.h` shows ML-KEM, ML-DSA and HKDF. Otherwise configure says so and
 skips it. Other build systems compile the `.c` files in `ports/wolfcrypt`
 directly.
 
-### Using the SC2 and pairing ports
+### Using the OSDP 3 and pairing ports
 
 ```c
-#include "osdp_sc2_wolfcrypt.h"
+#include "osdp3_wolfcrypt.h"
 #include "osdp_pair_wolfcrypt.h"
 
-static osdp_sc2_wolfcrypt_t  wc2;   /* each must outlive its PD/ACU */
+static osdp3_wolfcrypt_t  wc2;   /* each must outlive its PD/ACU */
 static osdp_pair_wolfcrypt_t wcp;   /* ~21 KB: give it static storage */
-osdp_sc2_crypto_t  crypto2 = {0};
+osdp3_crypto_t  osdp3_crypto = {0};
 osdp_pair_crypto_t pair    = {0};
 
-/* SC2: AES (and KMAC, on 5.9.4+) from wolfCrypt, RNG opt-in. */
-osdp_sc2_wolfcrypt_aes256(&wc2, &crypto2);
-osdp_sc2_wolfcrypt_rng(&wc2, &crypto2);      /* or bind your own */
-#if !OSDP_SC2_WOLFCRYPT_HAS_KMAC
-crypto2.kmac256 = my_kmac256;                /* wolfSSL without KMAC */
+/* OSDP 3: AES (and KMAC, on 5.9.4+) from wolfCrypt, RNG opt-in. */
+osdp3_wolfcrypt_aes256(&wc2, &osdp3_crypto);
+osdp3_wolfcrypt_rng(&wc2, &osdp3_crypto);      /* or bind your own */
+#if !OSDP3_WOLFCRYPT_HAS_KMAC
+osdp3_crypto.kmac256 = my_kmac256;                /* wolfSSL without KMAC */
 #endif
 
 /* Pairing: one entropy source for everything, then the device key exactly
@@ -342,18 +342,18 @@ Verified on 2026-09-24 against wolfSSL v5.9.2-stable (CMake, crypto-only,
 static, MSVC 19.37 x64): 42 of 42 tests passed, including all 11
 wolfCrypt-specific ones.
 
-On the SC2 line the same switch also adds:
+On the OSDP 3 line the same switch also adds:
 
-- **The SC2 suite, re-run on wolfCrypt** (`test_sc2_primitives`,
-  `test_sc2_wrap`, `test_pd_sc2` and `test_loopback_sc2`, each with the
+- **The OSDP 3 suite, re-run on wolfCrypt** (`test_osdp3_primitives`,
+  `test_osdp3_wrap`, `test_pd_osdp3` and `test_loopback_osdp3`, each with the
   `_wolfcrypt` suffix). With wolfSSL KMAC these runs use the port's
-  `kmac256`, so the SC2 session-key vectors check it too. Without it, KMAC
+  `kmac256`, so the OSDP 3 session-key vectors check it too. Without it, KMAC
   stays on tiny-kmac.
-- **`test_port_sc2_wolfcrypt`:** the FIPS-197 AES-256 vector, the GCM spec's
+- **`test_port_osdp3_wolfcrypt`:** the FIPS-197 AES-256 vector, the GCM spec's
   test cases 13 and 16, in-place operation, the output wipe on a bad tag or
   tampered AAD, setter composition, the DRBG, and refusals. With KMAC it
   adds NIST SP 800-185 KMAC256 sample 5 (empty customization string, which
-  is what SC2 uses) and a cross-check against tiny-kmac at every key, data
+  is what OSDP 3 uses) and a cross-check against tiny-kmac at every key, data
   and output length around the 136-byte rate.
 - **`test_port_pair_wolfcrypt`:** SHA-256, HMAC (RFC 4231) and HKDF
   (RFC 5869) vectors; the pairing-design §9 key schedule and the demo-CA and

@@ -25,7 +25,7 @@ extern "C" {
  * caller supplies the OSDP framing and the message code around it. Which
  * messages use it is the messages' business — in v2.2 that is osdp_PIVDATAR
  * (7.20), osdp_GENAUTHR (7.21), osdp_CRAUTHR, and the transparent-mode
- * osdp_XWR / osdp_XRD, plus the SC2 pairing exchange, which is the only
+ * osdp_XWR / osdp_XRD, plus the OSDP 3 pairing exchange, which is the only
  * current consumer and where this code was originally written.
  *
  * Reassembly is caller-owned: bind a buffer, push decoded fragments, and the

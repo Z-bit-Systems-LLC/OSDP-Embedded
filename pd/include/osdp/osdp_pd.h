@@ -10,8 +10,8 @@
 #include "osdp/osdp_multipart.h"
 #include "osdp/osdp_replies.h"
 #include "osdp/osdp_sc.h"
-#include "osdp/osdp_sc2.h"
-#include "osdp/osdp_sc2_crypto.h"
+#include "osdp/osdp3.h"
+#include "osdp/osdp3_crypto.h"
 #include "osdp/osdp_sc_crypto.h"
 #include "osdp/osdp_stream.h"
 #include "osdp/osdp_types.h"
@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-/* Opt-in extension hook for SC2 asymmetric pairing (osdp::pd_pair). When a
+/* Opt-in extension hook for OSDP 3 asymmetric pairing (osdp::pd_pair). When a
  * pairing driver is attached (`pd->pair != NULL`, via osdp_pd_attach_pair),
  * the PD routes cleartext osdp_PAIR — and POLL while a multi-fragment Msg2
  * is being delivered — through this vtable, which is the first member of the
@@ -34,7 +34,7 @@ typedef struct osdp_pd_pair_hook {
     /* Build the reply into pd->tx_buf; return its length (0 = no reply). */
     size_t (*handle)(struct osdp_pd *pd, const osdp_frame_t *cmd);
     /* Invoked right after the reply is transmitted, for the deterministic
-     * post-Result cleartext->SC2 handoff (apply SCBK strictly after send). */
+     * post-Result cleartext->OSDP 3 handoff (apply SCBK strictly after send). */
     void   (*post_send)(struct osdp_pd *pd);
 } osdp_pd_pair_hook_t;
 
@@ -557,13 +557,13 @@ typedef struct osdp_pd_buz_slot {
  * than they look:
  *
  *   Above the transport's worst mid-frame delivery gap. Not the adapter's
- *   nominal latency — measure it. On the SC2 pairing bench (FTDI, LatencyTimer
+ *   nominal latency — measure it. On the OSDP 3 pairing bench (FTDI, LatencyTimer
  *   16 ms, ~513-byte frames) the worst gap while the decoder held a partial
  *   frame was 47 ms at 38400, 94-110 ms at 57600, 62 ms at 115200 and 32 ms at
  *   230400. It is not monotonic in baud, so the fastest link is not the safe
  *   one to size against. 20 ms sits below all of them: the PD discards frames
  *   that were arriving perfectly normally, which at 57600 was enough to stop
- *   SC2 pairing from ever completing.
+ *   OSDP 3 pairing from ever completing.
  *
  *   Below the peer's retransmission delay, or the PD is still holding stale
  *   bytes when the retry arrives — the exact desync this exists to prevent.
@@ -619,30 +619,30 @@ typedef struct osdp_pd_sc {
     uint8_t                key_selector; /* 0 = SCBK-D, 1 = SCBK */
 } osdp_pd_sc_t;
 
-/* ---- Secure Channel 2 state (embedded in osdp_pd_t) --------------------
+/* ---- OSDP 3 state (embedded in osdp_pd_t) --------------------
  *
- * Parallel to osdp_pd_sc_t but for OSDP-SC2 (AES-256-GCM / KMAC256).
- * SC2 is device-specific-key only — there is no SCBK-D install mode —
+ * Parallel to osdp_pd_sc_t but for OSDP 3 (AES-256-GCM / KMAC256).
+ * OSDP 3 is device-specific-key only — there is no SCBK-D install mode —
  * so the PD needs just the 32-byte SCBK, the cUID, and a crypto vtable.
- * Left zeroed, the PD refuses SC2 SCB frames (SCS_21..28) with NAK 0x05
- * exactly as before. Opt in via the osdp_pd_set_sc2_* setters. */
-typedef struct osdp_pd_sc2 {
-    osdp_sc2_crypto_t      crypto;
+ * Left zeroed, the PD refuses OSDP 3 SCB frames (SCS_21..28) with NAK 0x05
+ * exactly as before. Opt in via the osdp_pd_set_osdp3_* setters. */
+typedef struct osdp_pd_osdp3 {
+    osdp3_crypto_t      crypto;
     bool                   crypto_set;
 
-    uint8_t                scbk[OSDP_SC2_KEY_LEN];
+    uint8_t                scbk[OSDP3_KEY_LEN];
     bool                   scbk_set;
-    uint8_t                cuid[OSDP_SC2_CUID_LEN];
+    uint8_t                cuid[OSDP3_CUID_LEN];
     bool                   cuid_set;
 
-    osdp_sc2_session_t     session;
+    osdp3_session_t     session;
 
     /* Mid-handshake state: RND.A from SCS_21 (CHLNG), RND.B generated
      * for SCS_22 (CCRYPT), consumed by SCS_23 (SCRYPT). */
     bool                   got_chlng;
-    uint8_t                rnd_a[OSDP_SC2_RND_LEN];
-    uint8_t                rnd_b[OSDP_SC2_RND_LEN];
-} osdp_pd_sc2_t;
+    uint8_t                rnd_a[OSDP3_RND_LEN];
+    uint8_t                rnd_b[OSDP3_RND_LEN];
+} osdp_pd_osdp3_t;
 
 /* ---- Caller-owned working storage --------------------------------------
  *
@@ -654,7 +654,7 @@ typedef struct osdp_pd_sc2 {
  *   tx        — the outbound frame under construction, and the bytes handed
  *               to transport.write(). Must hold the largest reply the PD
  *               will ever send, framed: payload + header + CRC (+ security
- *               block, MAC and cipher padding under SC/SC2).
+ *               block, MAC and cipher padding under SC/OSDP 3).
  *   rx_plain  — the decrypted plaintext of an inbound SCS_17 / SCS_27
  *               command. Only used on the Secure Channel paths; a clear-text
  *               PD may point it at a 8-byte stub. Must not alias `tx`.
@@ -746,8 +746,8 @@ typedef struct osdp_pd {
     /* Secure Channel state (optional; opt-in via the set_sc_* APIs). */
     osdp_pd_sc_t               sc;
 
-    /* Secure Channel 2 state (optional; opt-in via the set_sc2_* APIs). */
-    osdp_pd_sc2_t              sc2;
+    /* OSDP 3 state (optional; opt-in via the set_osdp3_* APIs). */
+    osdp_pd_osdp3_t              osdp3;
 
     /* Reader LED bank (populated transparently from inbound osdp_LED
      * commands) plus the optional change callback. */
@@ -836,7 +836,7 @@ typedef struct osdp_pd {
      * not configuration. */
     bool                       reply_cacheable;
 
-    /* Optional SC2 asymmetric-pairing driver (osdp::pd_pair). NULL unless a
+    /* Optional OSDP 3 asymmetric-pairing driver (osdp::pd_pair). NULL unless a
      * caller-owned osdp_pd_pair_t is attached via osdp_pd_attach_pair; its
      * first member is an osdp_pd_pair_hook_t through which pd.c dispatches.
      * Kept last so growing the pairing state never shifts existing fields. */
@@ -1359,27 +1359,27 @@ void osdp_pd_set_sc_cuid(osdp_pd_t     *pd,
  * the PD is ready to handle SCS_15..18 operational traffic. */
 bool osdp_pd_sc_established(const osdp_pd_t *pd);
 
-/* ---- Secure Channel 2 configuration ------------------------------------
+/* ---- OSDP 3 configuration ------------------------------------
  *
- * Opt-in, independent of the SC1 setters. The PD accepts SC2 SCB frames
- * (SCS_21..28) once the SC2 crypto vtable is bound AND the 32-byte SCBK
- * is set AND the cUID is known. SC2 has no install-key mode. */
+ * Opt-in, independent of the OSDP 2 setters. The PD accepts OSDP 3 SCB frames
+ * (SCS_21..28) once the OSDP 3 crypto vtable is bound AND the 32-byte SCBK
+ * is set AND the cUID is known. OSDP 3 has no install-key mode. */
 
-/* Bind the SC2 crypto HAL (KMAC256 + AES-256-GCM + AES-256 block + RNG). */
-void osdp_pd_set_sc2_crypto(osdp_pd_t               *pd,
-                            const osdp_sc2_crypto_t *crypto);
+/* Bind the OSDP 3 crypto HAL (KMAC256 + AES-256-GCM + AES-256 block + RNG). */
+void osdp_pd_set_osdp3_crypto(osdp_pd_t               *pd,
+                            const osdp3_crypto_t *crypto);
 
 /* Set the per-PD 32-byte AES-256 Secure Channel Base Key. */
-void osdp_pd_set_sc2_scbk(osdp_pd_t     *pd,
-                          const uint8_t  scbk[OSDP_SC2_KEY_LEN]);
+void osdp_pd_set_osdp3_scbk(osdp_pd_t     *pd,
+                          const uint8_t  scbk[OSDP3_KEY_LEN]);
 
-/* Set the PD's 8-byte cUID (part of every SC2 message nonce). */
-void osdp_pd_set_sc2_cuid(osdp_pd_t     *pd,
-                          const uint8_t  cuid[OSDP_SC2_CUID_LEN]);
+/* Set the PD's 8-byte cUID (part of every OSDP 3 message nonce). */
+void osdp_pd_set_osdp3_cuid(osdp_pd_t     *pd,
+                          const uint8_t  cuid[OSDP3_CUID_LEN]);
 
 /* True iff the SCS_21..24 handshake has completed and the PD is ready
  * to handle SCS_25..28 operational traffic. */
-bool osdp_pd_sc2_established(const osdp_pd_t *pd);
+bool osdp_pd_osdp3_established(const osdp_pd_t *pd);
 
 #ifdef __cplusplus
 }

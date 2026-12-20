@@ -10,7 +10,7 @@ add_library(osdp_pd STATIC
     src/pd_dispatch.c
     src/pd_pdcap.c
     src/pd_sc.c
-    src/pd_sc2.c
+    src/pd_osdp3.c
 )
 
 target_include_directories(osdp_pd
@@ -27,7 +27,7 @@ target_compile_features(osdp_pd PUBLIC c_std_11)
 
 add_library(osdp::pd ALIAS osdp_pd)
 
-# osdp::pd_pair — opt-in PD-side driver for SC2 asymmetric device pairing.
+# osdp::pd_pair — opt-in PD-side driver for OSDP 3 asymmetric device pairing.
 # Links osdp::pair (the transport-free handshake) on top of osdp::pd. A PD
 # app links this ONLY if it calls osdp_pd_attach_pair; pd.c dispatches to it
 # through a hook pointer and names no symbol here, so a non-pairing PD never

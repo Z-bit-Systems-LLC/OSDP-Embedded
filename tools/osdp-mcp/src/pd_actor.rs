@@ -89,7 +89,7 @@ pub enum ScMode {
     Install,
     /// Operational mode: the PD uses a per-installation 16-byte SCBK.
     Scbk,
-    /// OSDP-SC2: the PD uses a per-installation 32-byte AES-256 SCBK
+    /// OSDP 3: the PD uses a per-installation 32-byte AES-256 SCBK
     /// (AES-256-GCM / KMAC256 channel).
     Scbk2,
 }
@@ -185,9 +185,9 @@ pub enum ScConfig {
     /// Use a per-installation SCBK (custom 16-byte key). PD will
     /// accept handshakes with the SCBK selector.
     Scbk([u8; 16]),
-    /// OSDP-SC2: per-installation 32-byte AES-256 SCBK. The PD accepts
+    /// OSDP 3: per-installation 32-byte AES-256 SCBK. The PD accepts
     /// SCS_21..28 (AES-256-GCM) handshakes. Requires the
-    /// `crypto-rustcrypto` backend (SC2 needs GCM + KMAC).
+    /// `crypto-rustcrypto` backend (OSDP 3 needs GCM + KMAC).
     Scbk2([u8; 32]),
 }
 
@@ -1114,7 +1114,7 @@ fn handle_cmd(
                         is_online: s.pd.is_online(),
                         actively_polling,
                         sc_mode: ScMode::from_cfg(&s.sc),
-                        sc_established: s.pd.sc_established() || s.pd.sc2_established(),
+                        sc_established: s.pd.sc_established() || s.pd.osdp3_established(),
                         last_command_at_ms: stats.last_command_at_ms,
                         last_reply_at_ms: stats.last_reply_at_ms,
                         last_cmd_code: stats.last_cmd_code,
@@ -1321,20 +1321,20 @@ fn open_pd(
                 pd.set_sc_scbk(key);
                 sc_mode_label = "scbk";
             }
-            // OSDP-SC2: AES-256-GCM / KMAC256. Only the rustcrypto
+            // OSDP 3: AES-256-GCM / KMAC256. Only the rustcrypto
             // backend carries the GCM + KMAC primitives, so gate on it.
             ScConfig::Scbk2(_key) => {
                 #[cfg(feature = "crypto-rustcrypto")]
                 {
-                    pd.set_sc2_crypto(crate::crypto::rustcrypto::RustCrypto2Backend::new());
-                    pd.set_sc2_cuid(&cuid);
-                    pd.set_sc2_scbk(_key);
+                    pd.set_osdp3_crypto(crate::crypto::rustcrypto::RustCryptoOsdp3Backend::new());
+                    pd.set_osdp3_cuid(&cuid);
+                    pd.set_osdp3_scbk(_key);
                     sc_mode_label = "scbk2";
                 }
                 #[cfg(not(feature = "crypto-rustcrypto"))]
                 {
                     anyhow::bail!(
-                        "sc_mode=scbk2 (OSDP-SC2) requires the crypto-rustcrypto \
+                        "sc_mode=scbk2 (OSDP 3) requires the crypto-rustcrypto \
                          backend; rebuild with `--features crypto-rustcrypto`"
                     );
                 }
@@ -1386,8 +1386,8 @@ fn open_pd(
 /// what the reader badge shows, and it's why a KEYSET flips install→secure
 /// the moment the ACU re-handshakes with the rotated key.
 fn effective_sc_mode(pd: &Pd) -> ScMode {
-    // SC2 runs on its own session; if it's up, the wire is SC2 keyed.
-    if pd.sc2_established() {
+    // OSDP 3 runs on its own session; if it's up, the wire is OSDP 3 keyed.
+    if pd.osdp3_established() {
         return ScMode::Scbk2;
     }
     match pd.sc_operational() {

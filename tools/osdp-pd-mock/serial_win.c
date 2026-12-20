@@ -280,7 +280,7 @@ void serial_close(serial_ctx_t *ctx)
  * inter-character abort fire MORE often, not less. A USB-serial adapter
  * delivers received bytes in clumps spaced by its latency timer (16 ms on
  * FTDI), so a fast loop just collects more consecutive empty reads inside one
- * delivery interval, and the deadline expires between two clumps. On the SC2
+ * delivery interval, and the deadline expires between two clumps. On the OSDP 3
  * pairing benchmark, switching this on took 38400 baud from 2/2 passing to
  * 0/2 against the spec's 20 ms. */
 void serial_sleep_ms(unsigned int ms)

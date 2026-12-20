@@ -31,9 +31,9 @@ Key features:
 - **Access Control Unit (ACU) state machine** — multi-PD slot management, per-PD
   sequence numbers and reply timeouts, and Secure Channel with spec-mandated
   session-loss detection.
-- **Secure Channel, both generations** — SC1 (AES-128, SCS_11..18) and **SC2**,
-  the quantum-resistant channel from the SIA OSDP-SC2 annex (AES-256-GCM with
-  KMAC256-derived session keys, SCS_21..28). SC2 is a parallel implementation,
+- **Secure Channel, both generations** — OSDP 2 (AES-128, SCS_11..18) and **OSDP 3**,
+  the quantum-resistant channel from the SIA OSDP 3 annex (AES-256-GCM with
+  KMAC256-derived session keys, SCS_21..28). OSDP 3 is a parallel implementation,
   not a replacement: a build can link either, both, or neither. The consumer
   supplies the crypto through a small HAL in both cases; the library vendors no
   crypto.
@@ -44,8 +44,8 @@ Key features:
 - **Verified against independent implementations** — byte-level capture replay
   against [libosdp-conformance](https://github.com/Security-Industry-Association/libosdp-conformance),
   and live serial interop against Z-bit Systems'
-  [OSDP.Net](https://github.com/Z-bit-Systems-LLC/OSDP.Net) under both SC1 and
-  SC2, in both directions (our PD against `ACUConsole`, our ACU against
+  [OSDP.Net](https://github.com/Z-bit-Systems-LLC/OSDP.Net) under both OSDP 2 and
+  OSDP 3, in both directions (our PD against `ACUConsole`, our ACU against
   `PDConsole`).
 
 This release makes the **PD side** the primary supported surface: it answers every
@@ -322,13 +322,13 @@ from. See the
 [wolfCrypt port guide](https://github.com/Z-bit-Systems-LLC/OSDP-Embedded/blob/main/docs/wolfssl-osp/README.md)
 for wolfSSL build settings and design notes.
 
-For **SC2** — the quantum-resistant channel — the shape is identical, with a wider
+For **OSDP 3** — the quantum-resistant channel — the shape is identical, with a wider
 HAL and a 32-byte key:
 
 ```c
 /* AES-256-GCM + KMAC256 + AES-256 block + RNG. */
-osdp_pd_set_sc2_crypto(&pd, &crypto2);
-osdp_pd_set_sc2_scbk(&pd, installation_key_256);   /* 32 bytes */
+osdp_pd_set_osdp3_crypto(&pd, &osdp3_crypto);
+osdp_pd_set_osdp3_scbk(&pd, installation_key_256);   /* 32 bytes */
 ```
 
 **Notes:** store the SCBK in a secure element or protected flash region, never in
@@ -336,7 +336,7 @@ plain application flash. Use `osdp_pd_set_sc_scbk_d()` for the spec's well-known
 install-time key during commissioning only. A PD holding an operational SCBK refuses
 clear-text commands outside the discovery allowlist (`osdp_ID`, `osdp_CAP`,
 `osdp_COMSET`) with NAK 0x06, per the spec's prohibition on interleaving unsecured
-packets into a secure session. SC1 and SC2 are independent — binding one does not
+packets into a secure session. OSDP 2 and OSDP 3 are independent — binding one does not
 enable the other, and a build that references neither links no crypto code at all.
 
 ### Observing what the reader is showing
@@ -419,11 +419,11 @@ application drives command scheduling — the ACU does not auto-poll.
 | --- | --- |
 | **PD** | Peripheral Device — the reader, keypad, or I/O board. Answers commands; never speaks unprompted. |
 | **ACU** | Access Control Unit (also CP, control panel). Polls the bus and issues every command. |
-| **Secure Channel (SC1)** | AES-128 encryption and message authentication between one ACU and one PD, established by a four-message handshake. |
-| **Secure Channel 2 (SC2)** | The quantum-resistant channel from the SIA OSDP-SC2 annex: AES-256-GCM message protection with KMAC256-derived session keys. Parallel to SC1, not a replacement. |
-| **SCBK / SCBK-D** | Secure Channel Base Key: the per-installation key, and the spec's well-known default used only for commissioning. 16 bytes for SC1, 32 for SC2. |
-| **SCS_11..18** | The SC1 frame types: 11–14 carry the handshake, 15/16 authenticate empty messages, 17/18 authenticate and encrypt data-bearing ones. |
-| **SCS_21..28** | The SC2 equivalents, in the same 11→21 arrangement. |
+| **OSDP 2 secure channel** | AES-128 encryption and message authentication between one ACU and one PD, established by a four-message handshake. |
+| **OSDP 3 secure channel** | The quantum-resistant channel from the SIA OSDP 3 annex: AES-256-GCM message protection with KMAC256-derived session keys. Parallel to OSDP 2, not a replacement. |
+| **SCBK / SCBK-D** | Secure Channel Base Key: the per-installation key, and the spec's well-known default used only for commissioning. 16 bytes for OSDP 2, 32 for OSDP 3. |
+| **SCS_11..18** | The OSDP 2 frame types: 11–14 carry the handshake, 15/16 authenticate empty messages, 17/18 authenticate and encrypt data-bearing ones. |
+| **SCS_21..28** | The OSDP 3 equivalents, in the same 11→21 arrangement. |
 | **Sequence number** | A 2-bit counter cycling 1→2→3→1 that detects retransmits. Zero signals a connection reset. |
 | **Multi-part message** | The spec-5.10 transport that splits a message too large for one frame across several. |
 
@@ -449,11 +449,11 @@ implement:
 | HAL | Callbacks | Typical binding |
 | --- | --- | --- |
 | `osdp_pd_transport_t` / `osdp_acu_transport_t` | `read`, `write`, `now_ms` | UART, USB CDC, TCP socket, or a test double |
-| `osdp_sc_crypto_t` (SC1) | `aes128_ecb_encrypt`, `aes128_ecb_decrypt`, `rand_bytes` | mbedTLS, wolfCrypt, a hardware AES block, `BCryptGenRandom`, `/dev/urandom` |
-| `osdp_sc2_crypto_t` (SC2) | KMAC256, AES-256-GCM seal/open, AES-256 block, `rand_bytes` | mbedTLS, a hardware crypto accelerator; RustCrypto's `aes-gcm` + `tiny-keccak` on the Rust side |
+| `osdp_sc_crypto_t` (OSDP 2) | `aes128_ecb_encrypt`, `aes128_ecb_decrypt`, `rand_bytes` | mbedTLS, wolfCrypt, a hardware AES block, `BCryptGenRandom`, `/dev/urandom` |
+| `osdp3_crypto_t` (OSDP 3) | KMAC256, AES-256-GCM seal/open, AES-256 block, `rand_bytes` | mbedTLS, a hardware crypto accelerator; RustCrypto's `aes-gcm` + `tiny-keccak` on the Rust side |
 
 An application that never binds a crypto vtable gets a plaintext-only build, with
-no AES or RNG code linked in. Binding SC1 does not pull in SC2 or vice versa.
+no AES or RNG code linked in. Binding OSDP 2 does not pull in OSDP 3 or vice versa.
 
 ### Error handling
 
@@ -500,8 +500,8 @@ builds separately:
 ```sh
 cargo test --manifest-path rust/Cargo.toml
 cargo run  --manifest-path rust/Cargo.toml --example loopback      # plaintext
-cargo run  --manifest-path rust/Cargo.toml --example loopback_sc   # SC1
-cargo run  --manifest-path rust/Cargo.toml --example loopback_sc2  # SC2
+cargo run  --manifest-path rust/Cargo.toml --example loopback_sc   # OSDP 2
+cargo run  --manifest-path rust/Cargo.toml --example loopback_osdp3  # OSDP 3
 ```
 
 Before pushing, `./scripts/Check-Code.ps1` runs every gate CI enforces — the
@@ -545,13 +545,13 @@ and third-party stacks:
 # Run a PD at address 0 with the default install key:
 build/tools/osdp-pd-mock/osdp-pd-mock --address 0 --sc=scbkd -v
 
-# SC2 (AES-256-GCM) with a 32-byte SCBK:
+# OSDP 3 (AES-256-GCM) with a 32-byte SCBK:
 build/tools/osdp-pd-mock/osdp-pd-mock --address 0 \
     --sc=scbk2:404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F -v
 ```
 
-Both mocks take `--sc=scbkd` or `--sc=scbk:HEX32` for SC1, and `--sc=scbk2:HEX64`
-for SC2. Both have been validated live against OSDP.Net under each. Run any tool
+Both mocks take `--sc=scbkd` or `--sc=scbk:HEX32` for OSDP 2, and `--sc=scbk2:HEX64`
+for OSDP 3. Both have been validated live against OSDP.Net under each. Run any tool
 with `--help` for its full flag set.
 
 ## Documentation
@@ -584,9 +584,9 @@ Current development goals:
       the messages themselves.
 - [ ] Multi-record messages and reply convenience helpers.
 - [ ] ACU-side file transfer and auto-poll scheduling.
-- [ ] SC2 asymmetric device pairing — C509 certificates, a post-quantum key
+- [ ] OSDP 3 asymmetric device pairing — C509 certificates, a post-quantum key
       schedule, and transcript hashing, so a PD and ACU can establish an SCBK
-      without one being pre-shared. In progress on `feature/osdp-sc2`.
+      without one being pre-shared. In progress on `feature/osdp3`.
 - [ ] The deferred halves of PD file transfer: the "finishing" idle-fragment
       protocol and `FtUpdateMsgMax` throttling.
 - [ ] A certifiable test harness.

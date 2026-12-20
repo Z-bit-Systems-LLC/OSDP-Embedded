@@ -3,8 +3,8 @@
 
 /* Unified command dispatch for the PD.
  *
- * Every inbound command — plaintext, Secure Channel 1 (SCS_15/17), or
- * Secure Channel 2 (SCS_25/27) — funnels through osdp_pd_internal_dispatch
+ * Every inbound command — plaintext, OSDP 2 (SCS_15/17), or
+ * OSDP 3 (SCS_25/27) — funnels through osdp_pd_internal_dispatch
  * once its payload is in the clear. This file owns what a command *means*:
  *
  *   - which commands the library answers itself (osdp_COMSET, osdp_FILETRANSFER)
@@ -19,8 +19,8 @@
  * legitimately differs between the three paths.
  *
  * Before this existed the whole block above was written out three times —
- * pd.c, pd_sc.c, pd_sc2.c — and had already drifted: the SC2 copy intercepted
- * neither osdp_COMSET nor osdp_FILETRANSFER, so under SC2 a COMSET fell
+ * pd.c, pd_sc.c, pd_osdp3.c — and had already drifted: the OSDP 3 copy intercepted
+ * neither osdp_COMSET nor osdp_FILETRANSFER, so under OSDP 3 a COMSET fell
  * through to the application handler and the PD never adopted the new address,
  * and a FILETRANSFER never reached the registered receiver. Keeping one copy
  * is what stops that recurring as more library-handled commands land. */
@@ -103,7 +103,7 @@ static void handle_filetransfer(osdp_pd_t       *pd,
     reply->payload_len = OSDP_FTSTAT_PAYLOAD_BYTES;
 }
 
-/* Apply an osdp_KEYSET the application has just agreed to ACK. SC1 and SC2
+/* Apply an osdp_KEYSET the application has just agreed to ACK. OSDP 2 and OSDP 3
  * rotate different keys, so the channel picks the variant. A malformed or
  * unusable key record downgrades the wire reply from ACK to NAK 0x09
  * ("unable to process command record") and leaves the stored key untouched. */
@@ -113,8 +113,8 @@ static bool apply_keyset_for_channel(osdp_pd_t        *pd,
                                      size_t            payload_len)
 {
     const osdp_status_t ks =
-        (channel == OSDP_PD_CH_SC2)
-            ? osdp_pd_internal_apply_sc2_keyset(pd, payload, payload_len)
+        (channel == OSDP_PD_CH_OSDP3)
+            ? osdp_pd_internal_apply_osdp3_keyset(pd, payload, payload_len)
             : osdp_pd_internal_apply_keyset(pd, payload, payload_len);
     return ks == OSDP_OK;
 }

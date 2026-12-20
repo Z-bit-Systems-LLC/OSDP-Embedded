@@ -5,7 +5,7 @@
 
 #include "osdp/osdp_commands.h"
 #include "osdp/osdp_replies.h"
-#include "osdp/osdp_sc2.h"
+#include "osdp/osdp3.h"
 
 #include "pd_internal.h"
 
@@ -174,13 +174,13 @@ static size_t handle_msg1(osdp_pd_t *pd, osdp_pd_pair_t *p,
 
     /* Re-pairing policy. Checked here rather than in the session because only
      * the driver can see whether this PD is already keyed — the session is
-     * transport-free and knows nothing about pd->sc2.
+     * transport-free and knows nothing about pd->osdp3.
      *
      * Deliberately before authentication: a PD that will not re-pair has no
      * business spending an ML-DSA verify on the request first, and answering
      * POLICY only after the credential passes would leak whether an arbitrary
      * certificate is trusted. */
-    if (p->deny_repair && pd->sc2.scbk_set) {
+    if (p->deny_repair && pd->osdp3.scbk_set) {
         p->active = false;
         if (osdp_pair_result_encode(OSDP_PAIR_STATUS_POLICY, NULL, 0,
                                     p->outbuf, sizeof(p->outbuf),
@@ -295,13 +295,13 @@ static void pair_post_send(struct osdp_pd *pd)
     }
     p->pending_apply = false;
 
-    /* Apply the paired key to the SC2 channel in place and reset the SC2
+    /* Apply the paired key to the OSDP 3 channel in place and reset the OSDP 3
      * session so the ACU's next CHLNG establishes with the new SCBK. The
-     * SC2 crypto vtable + cUID must already be configured by the app. */
-    (void)memcpy(pd->sc2.scbk, p->scbk, OSDP_SC2_KEY_LEN);
-    pd->sc2.scbk_set = true;
-    osdp_sc2_session_init(&pd->sc2.session);
-    pd->sc2.got_chlng = false;
+     * OSDP 3 crypto vtable + cUID must already be configured by the app. */
+    (void)memcpy(pd->osdp3.scbk, p->scbk, OSDP3_KEY_LEN);
+    pd->osdp3.scbk_set = true;
+    osdp3_session_init(&pd->osdp3.session);
+    pd->osdp3.got_chlng = false;
 }
 
 /* ---- Public API --------------------------------------------------------- */

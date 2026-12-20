@@ -5,7 +5,7 @@
  * driver attached runs on an in-memory wire; an ACU is simulated with the
  * pure ACU session plus manual OSDP framing. Exercises fragment reassembly,
  * Message 2 delivery over POLLs, the inline Result, and the post-Result
- * SC2 handoff (SCBK applied to pd->sc2). */
+ * OSDP 3 handoff (SCBK applied to pd->osdp3). */
 
 #include "osdp/osdp_pd_pair.h"
 #include "osdp/osdp_pd.h"
@@ -253,9 +253,9 @@ static void test_pd_completes_pairing_and_applies_scbk(void)
     TEST_ASSERT_EQUAL(OSDP_OK,
         osdp_pair_acu_process_result(&acu, frag.data, frag.frag_len, acu_scbk));
 
-    /* The PD applied the derived SCBK to its SC2 channel in place. */
-    TEST_ASSERT_TRUE(pd.sc2.scbk_set);
-    TEST_ASSERT_EQUAL_MEMORY(acu_scbk, pd.sc2.scbk, OSDP_SC2_KEY_LEN);
+    /* The PD applied the derived SCBK to its OSDP 3 channel in place. */
+    TEST_ASSERT_TRUE(pd.osdp3.scbk_set);
+    TEST_ASSERT_EQUAL_MEMORY(acu_scbk, pd.osdp3.scbk, OSDP3_KEY_LEN);
 
     /* The established callback fired with the authenticated ACU identity. */
     TEST_ASSERT_TRUE(g_established);
@@ -324,7 +324,7 @@ static void test_msg2_fragments_follow_the_acu_declared_size(void)
         osdp_pair_acu_process_msg2(&acu, msg2, n2, msg3, sizeof(msg3), &n3));
     acu_send_message(msg3, n3, &code, pay, sizeof(pay), &plen);
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PAIRR, code);
-    TEST_ASSERT_TRUE(pd.sc2.scbk_set);
+    TEST_ASSERT_TRUE(pd.osdp3.scbk_set);
 }
 
 /* Run one full pairing exchange against the current PD. Returns the derived
@@ -381,8 +381,8 @@ static void test_repairing_is_allowed_by_default(void)
     uint8_t first[OSDP_PAIR_SCBK_LEN], second[OSDP_PAIR_SCBK_LEN];
 
     run_pairing(first);
-    TEST_ASSERT_TRUE(pd.sc2.scbk_set);
-    TEST_ASSERT_EQUAL_MEMORY(first, pd.sc2.scbk, OSDP_SC2_KEY_LEN);
+    TEST_ASSERT_TRUE(pd.osdp3.scbk_set);
+    TEST_ASSERT_EQUAL_MEMORY(first, pd.osdp3.scbk, OSDP3_KEY_LEN);
 
     /* Fresh ACU session — a new pairing, not a replay of the first. */
     osdp_pair_local_t acu_local = { acu_cert, acu_cert_len };
@@ -390,7 +390,7 @@ static void test_repairing_is_allowed_by_default(void)
     osdp_pair_acu_init(&acu, &acu_crypto, &acu_local, &acu_trust);
 
     run_pairing(second);
-    TEST_ASSERT_EQUAL_MEMORY(second, pd.sc2.scbk, OSDP_SC2_KEY_LEN);
+    TEST_ASSERT_EQUAL_MEMORY(second, pd.osdp3.scbk, OSDP3_KEY_LEN);
 }
 
 /* With the policy set, an already-keyed PD answers POLICY (0x03) and keeps the
@@ -398,11 +398,11 @@ static void test_repairing_is_allowed_by_default(void)
  * behaviour that has to be asked for explicitly. */
 static void test_deny_repair_rejects_an_already_keyed_pd(void)
 {
-    uint8_t first[OSDP_PAIR_SCBK_LEN], keep[OSDP_SC2_KEY_LEN];
+    uint8_t first[OSDP_PAIR_SCBK_LEN], keep[OSDP3_KEY_LEN];
 
     run_pairing(first);
-    TEST_ASSERT_TRUE(pd.sc2.scbk_set);
-    (void)memcpy(keep, pd.sc2.scbk, sizeof(keep));
+    TEST_ASSERT_TRUE(pd.osdp3.scbk_set);
+    (void)memcpy(keep, pd.osdp3.scbk, sizeof(keep));
 
     osdp_pd_pair_set_deny_repair(&pair, true);
 
@@ -411,7 +411,7 @@ static void test_deny_repair_rejects_an_already_keyed_pd(void)
     osdp_pair_acu_init(&acu, &acu_crypto, &acu_local, &acu_trust);
 
     TEST_ASSERT_EQUAL_UINT64(OSDP_PAIR_STATUS_POLICY, send_msg1_expect_result());
-    TEST_ASSERT_EQUAL_MEMORY(keep, pd.sc2.scbk, sizeof(keep));
+    TEST_ASSERT_EQUAL_MEMORY(keep, pd.osdp3.scbk, sizeof(keep));
 }
 
 /* The policy only bites once a key exists — setting it on a virgin PD must not
@@ -421,11 +421,11 @@ static void test_deny_repair_still_allows_the_first_pairing(void)
     uint8_t scbk[OSDP_PAIR_SCBK_LEN];
 
     osdp_pd_pair_set_deny_repair(&pair, true);
-    TEST_ASSERT_FALSE(pd.sc2.scbk_set);
+    TEST_ASSERT_FALSE(pd.osdp3.scbk_set);
 
     run_pairing(scbk);
-    TEST_ASSERT_TRUE(pd.sc2.scbk_set);
-    TEST_ASSERT_EQUAL_MEMORY(scbk, pd.sc2.scbk, OSDP_SC2_KEY_LEN);
+    TEST_ASSERT_TRUE(pd.osdp3.scbk_set);
+    TEST_ASSERT_EQUAL_MEMORY(scbk, pd.osdp3.scbk, OSDP3_KEY_LEN);
 }
 
 /* A credential the trust anchor will not accept is AUTH_FAIL (0x01), not
@@ -451,7 +451,7 @@ static void test_untrusted_acu_is_rejected_as_auth_failure(void)
 
     TEST_ASSERT_EQUAL_UINT64(OSDP_PAIR_STATUS_AUTH_FAIL,
                              send_msg1_expect_result());
-    TEST_ASSERT_FALSE(pd.sc2.scbk_set);
+    TEST_ASSERT_FALSE(pd.osdp3.scbk_set);
 }
 
 /* An unconfigured PD (no pairing attached) NAKs osdp_PAIR. */

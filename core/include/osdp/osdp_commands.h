@@ -40,7 +40,7 @@ extern "C" {
 #define OSDP_CMD_GENAUTH      0xA4U
 #define OSDP_CMD_CRAUTH       0xA5U
 #define OSDP_CMD_KEEPACTIVE   0xA7U
-/* osdp_PAIR — SC2 asymmetric device pairing (ACU -> PD). Experimental /
+/* osdp_PAIR — OSDP 3 asymmetric device pairing (ACU -> PD). Experimental /
  * NOT SIA-assigned; see osdp_pair.h and docs/pairing-design.md. */
 #define OSDP_CMD_PAIR         0xB0U
 
@@ -231,9 +231,9 @@ osdp_status_t osdp_comset_build(const osdp_comset_cmd_t *in,
 
 #define OSDP_KEYSET_HEADER_BYTES 2U
 
-/* Key-type values per spec Annex A.1. SCBK (0x01) is the AES-128 SC1
+/* Key-type values per spec Annex A.1. SCBK (0x01) is the AES-128 OSDP 2
  * base key; SCBK_AES256 (0x02) is the 32-byte AES-256 base key used by
- * OSDP-SC2. The enum is here so callers can write the names rather than
+ * OSDP 3. The enum is here so callers can write the names rather than
  * magic byte values. */
 typedef enum osdp_keyset_key_type {
     OSDP_KEYSET_KEY_TYPE_SCBK        = 0x01U,

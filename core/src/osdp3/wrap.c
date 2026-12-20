@@ -3,14 +3,14 @@
 
 #include "osdp/osdp_checksum.h"
 #include "osdp/osdp_crc.h"
-#include "osdp/osdp_sc2.h"
+#include "osdp/osdp3.h"
 
 #include <string.h>
 
-/* OSDP-SC2 frame wrap / unwrap (SCS_25..28), AES-256-GCM.
+/* OSDP 3 frame wrap / unwrap (SCS_25..28), AES-256-GCM.
  *
- * The SC2 "MAC" is the 16-byte GCM tag; there is no rolling MAC chain
- * (SC1's mechanism). Anti-replay is a single shared message counter
+ * The OSDP 3 "MAC" is the 16-byte GCM tag; there is no rolling MAC chain
+ * (OSDP 2's mechanism). Anti-replay is a single shared message counter
  * feeding a per-message nonce. Both wrap and unwrap advance the counter
  * by one, keeping the two peers in lockstep (ACU wraps @N while the PD
  * unwraps @N, then the PD wraps its reply @N+1 while the ACU unwraps
@@ -20,7 +20,7 @@
  *   SOM || ADDR || LEN(2) || CTRL || SEC_BLK_LEN || SEC_BLK_TYPE
  * i.e. every byte before the code/ciphertext — matching the annex
  * "Wrap Operation" (header = SOM||ADDR||LEN||CTRL||SEC_BLK). Pinned by
- * the annex full-frame known-answer vectors in test_sc2_wrap.c.
+ * the annex full-frame known-answer vectors in test_osdp3_wrap.c.
  *
  * SCS_27/28 (encrypted): the plaintext code||data is GCM-encrypted in
  *   place; AAD is the 7-byte header; the tag authenticates header+ct.
@@ -35,7 +35,7 @@ static size_t header_aad_len(const osdp_frame_t *f)
     return OSDP_FRAME_HEADER_LEN + (size_t)f->scb_length;
 }
 
-osdp_status_t osdp_sc2_max_payload(const osdp_frame_t *shape,
+osdp_status_t osdp3_max_payload(const osdp_frame_t *shape,
                                    size_t buf_cap,
                                    size_t *out_max_payload)
 {
@@ -48,16 +48,16 @@ osdp_status_t osdp_sc2_max_payload(const osdp_frame_t *shape,
         return s;
     }
     /* AES-GCM is a stream cipher: the ciphertext is exactly as long as the
-     * plaintext, so SC2 costs nothing over plain framing. The code byte the
+     * plaintext, so OSDP 3 costs nothing over plain framing. The code byte the
      * GCM unit also covers is already counted as frame overhead — encrypting
      * it in place does not lengthen the frame. */
     *out_max_payload = framed;
     return OSDP_OK;
 }
 
-osdp_status_t osdp_sc2_wrap_frame(
-    const osdp_sc2_crypto_t *crypto,
-    osdp_sc2_session_t      *session,
+osdp_status_t osdp3_wrap_frame(
+    const osdp3_crypto_t *crypto,
+    osdp3_session_t      *session,
     const osdp_frame_t      *plain_template,
     uint8_t                 *out_buf,
     size_t                   out_cap,
@@ -73,16 +73,16 @@ osdp_status_t osdp_sc2_wrap_frame(
         return OSDP_ERR_INVALID_ARG;
     }
     if (!plain_template->has_scb ||
-        osdp_scb_mac_len(plain_template->scb_type) != OSDP_SC2_TAG_LEN) {
-        /* SC2 operational wrap is only for SCS_25..28. */
+        osdp_scb_mac_len(plain_template->scb_type) != OSDP3_TAG_LEN) {
+        /* OSDP 3 operational wrap is only for SCS_25..28. */
         return OSDP_ERR_INVALID_ARG;
     }
 
     const bool encrypted = osdp_scb_is_encrypted(plain_template->scb_type);
 
     /* Derive the per-message nonce from the current counter. */
-    uint8_t nonce[OSDP_SC2_NONCE_LEN];
-    osdp_status_t s = osdp_sc2_compute_nonce(
+    uint8_t nonce[OSDP3_NONCE_LEN];
+    osdp_status_t s = osdp3_compute_nonce(
         crypto, session->keys.s_nonce, session->cuid, session->counter, nonce);
     if (s != OSDP_OK) {
         return s;
@@ -92,9 +92,9 @@ osdp_status_t osdp_sc2_wrap_frame(
      * zero-filled tag slot. This fixes the header bytes (LEN, CTRL,
      * SCB) that form the AAD, and lays out the region we encrypt. */
     osdp_frame_t built = *plain_template;
-    uint8_t tag_placeholder[OSDP_SC2_TAG_LEN] = {0};
+    uint8_t tag_placeholder[OSDP3_TAG_LEN] = {0};
     built.mac     = tag_placeholder;
-    built.mac_len = OSDP_SC2_TAG_LEN;
+    built.mac_len = OSDP3_TAG_LEN;
 
     size_t built_len = 0;
     s = osdp_frame_build(&built, out_buf, out_cap, &built_len);
@@ -115,7 +115,7 @@ osdp_status_t osdp_sc2_wrap_frame(
     const size_t tag_off   = data_off + data_len;
     const size_t crc_off   = frame_len - integrity_size;
 
-    uint8_t tag[OSDP_SC2_TAG_LEN];
+    uint8_t tag[OSDP3_TAG_LEN];
     if (encrypted) {
         /* GCM-encrypt code||data in place; AAD = 7-byte header. */
         s = crypto->aes256_gcm_encrypt(
@@ -136,7 +136,7 @@ osdp_status_t osdp_sc2_wrap_frame(
     }
 
     /* Write the real tag over the placeholder, then recompute integrity. */
-    (void)memcpy(&frame[tag_off], tag, OSDP_SC2_TAG_LEN);
+    (void)memcpy(&frame[tag_off], tag, OSDP3_TAG_LEN);
     if (built.integrity == OSDP_INTEGRITY_CRC) {
         const uint16_t crc = osdp_crc16(frame, crc_off);
         frame[crc_off]     = (uint8_t)(crc & 0xFFu);
@@ -152,9 +152,9 @@ osdp_status_t osdp_sc2_wrap_frame(
     return OSDP_OK;
 }
 
-osdp_status_t osdp_sc2_unwrap_frame(
-    const osdp_sc2_crypto_t *crypto,
-    osdp_sc2_session_t      *session,
+osdp_status_t osdp3_unwrap_frame(
+    const osdp3_crypto_t *crypto,
+    osdp3_session_t      *session,
     const osdp_frame_t      *frame,
     uint8_t                 *code_out,
     uint8_t                 *plaintext_out,
@@ -171,10 +171,10 @@ osdp_status_t osdp_sc2_unwrap_frame(
         return OSDP_ERR_INVALID_ARG;
     }
     if (!frame->has_scb ||
-        osdp_scb_mac_len(frame->scb_type) != OSDP_SC2_TAG_LEN) {
+        osdp_scb_mac_len(frame->scb_type) != OSDP3_TAG_LEN) {
         return OSDP_ERR_INVALID_ARG;
     }
-    if (frame->mac_len != OSDP_SC2_TAG_LEN || frame->mac == NULL ||
+    if (frame->mac_len != OSDP3_TAG_LEN || frame->mac == NULL ||
         frame->raw == NULL || frame->raw_len == 0) {
         return OSDP_ERR_INVALID_ARG;
     }
@@ -182,8 +182,8 @@ osdp_status_t osdp_sc2_unwrap_frame(
     const bool encrypted = osdp_scb_is_encrypted(frame->scb_type);
 
     /* Derive the nonce for the current shared counter. */
-    uint8_t nonce[OSDP_SC2_NONCE_LEN];
-    osdp_status_t s = osdp_sc2_compute_nonce(
+    uint8_t nonce[OSDP3_NONCE_LEN];
+    osdp_status_t s = osdp3_compute_nonce(
         crypto, session->keys.s_nonce, session->cuid, session->counter, nonce);
     if (s != OSDP_OK) {
         return s;
@@ -201,7 +201,7 @@ osdp_status_t osdp_sc2_unwrap_frame(
          * one byte longer than the data the caller ends up with. Decrypt
          * directly into the caller's buffer and shift the data down over the
          * code byte, rather than staging through a fixed scratch array — a
-         * scratch would cap every SC2 message at its size regardless of the
+         * scratch would cap every OSDP 3 message at its size regardless of the
          * caller's capacity, and sizing it for the spec maximum would put
          * 1440 bytes on the stack of every unwrap.
          *

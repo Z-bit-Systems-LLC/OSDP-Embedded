@@ -87,7 +87,7 @@ struct PdConfigureArgs {
     ///   - "scbk" (alias: "operational"): PD uses a per-installation
     ///     16-byte SCBK — pair with `scbk_hex`. This is the steady-
     ///     state mode after a KEYSET has rotated the install key.
-    ///   - "scbk2" (alias: "sc2"): OSDP-SC2 — the quantum-resistant
+    ///   - "scbk2" (alias: "osdp3"): OSDP 3 — the quantum-resistant
     ///     AES-256-GCM channel — with a per-installation 32-byte SCBK.
     ///     Pair with a 64-hex-char `scbk_hex`.
     #[serde(default)]
@@ -133,8 +133,8 @@ fn parse_sc_config(
             key.copy_from_slice(&bytes);
             Ok(Some(ScConfig::Scbk(key)))
         }
-        // OSDP-SC2: AES-256-GCM channel, 32-byte SCBK.
-        Some("scbk2") | Some("sc2") => {
+        // OSDP 3: AES-256-GCM channel, 32-byte SCBK.
+        Some("scbk2") | Some("osdp3") => {
             let hex = scbk_hex.unwrap_or("");
             let bytes = hex_decode(hex)?;
             if bytes.len() != 32 {
@@ -149,8 +149,8 @@ fn parse_sc_config(
         }
         Some(other) => Err(format!(
             "unknown sc_mode {other:?}; expected one of: \
-             none, install (= scbkd / default), scbk (= operational SC1, with scbk_hex), \
-             scbk2 (= operational SC2 / AES-256-GCM, with 64-hex scbk_hex)"
+             none, install (= scbkd / default), scbk (= operational OSDP 2, with scbk_hex), \
+             scbk2 (= osdp3, operational OSDP 3 / AES-256-GCM, with 64-hex scbk_hex)"
         )),
     }
 }
@@ -162,7 +162,7 @@ fn sc_label(sc: &Option<ScConfig>) -> &'static str {
         None => "off",
         Some(ScConfig::Scbkd) => "install (SCBK-D)",
         Some(ScConfig::Scbk(_)) => "operational (SCBK)",
-        Some(ScConfig::Scbk2(_)) => "operational SC2 (AES-256 SCBK)",
+        Some(ScConfig::Scbk2(_)) => "operational OSDP 3 (AES-256 SCBK)",
     }
 }
 
@@ -561,8 +561,8 @@ you don't have to re-supply the SCBK (which `pd_status` never exposes). \
   - sc_mode (default \"none\"): Secure Channel mode —
       \"none\"    : SC disabled.
       \"install\" : accept handshakes with the spec's well-known SCBK-D key (first-time keying / dev).
-      \"scbk\"    : operational per-installation SC1 key — also pass scbk_hex (32 hex chars / 16 bytes).
-      \"scbk2\"   : operational OSDP-SC2 (AES-256-GCM) key — also pass scbk_hex (64 hex chars / 32 bytes).
+      \"scbk\"    : operational per-installation OSDP 2 key — also pass scbk_hex (32 hex chars / 16 bytes).
+      \"scbk2\"   : operational OSDP 3 (AES-256-GCM) key — also pass scbk_hex (64 hex chars / 32 bytes).
 
 Identity & capabilities: `pd_get_pdid` / `pd_set_pdid` read and edit the device \
 identity reported in the osdp_ID reply; `pd_get_pdcap` / `pd_set_capability` / \
@@ -704,7 +704,7 @@ impl OsdpMcp {
         title = "Get PD Status",
         description = "Return a JSON snapshot of the PD's state: running, \
                        online, actively_polling, sc_mode (none/install/scbk/scbk2 = \
-                       clear text / SCBK-D / operational SC1 / operational SC2), \
+                       clear text / SCBK-D / operational OSDP 2 / operational OSDP 3), \
                        sc_established, and the last cmd/reply."
     )]
     async fn pd_status(&self) -> Result<Json<PdStatus>, String> {

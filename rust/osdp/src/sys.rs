@@ -1152,7 +1152,7 @@ extern "C" {
         out_len: *mut usize,
     ) -> osdp_status_t;
 
-    /// Per-fragment budget under SC1: the plain-framing answer less spec
+    /// Per-fragment budget under OSDP 2: the plain-framing answer less spec
     /// D.4.5 padding, which always claims at least one byte.
     pub fn osdp_sc_max_payload(
         shape: *const osdp_frame_t,
@@ -1171,18 +1171,18 @@ extern "C" {
 }
 
 // ====================================================================
-// osdp_sc2_crypto.h / osdp_sc2.h  (Secure Channel 2)
+// osdp3_crypto.h / osdp3.h  (OSDP 3)
 // ====================================================================
 
 pub const OSDP_AES256_KEY_LEN: usize = 32;
-pub const OSDP_SC2_KEY_LEN: usize = 32;
-pub const OSDP_SC2_RND_LEN: usize = 16;
-pub const OSDP_SC2_CUID_LEN: usize = 8;
-pub const OSDP_SC2_CRYPTOGRAM_LEN: usize = 32;
-pub const OSDP_SC2_NONCE_LEN: usize = 12;
-pub const OSDP_SC2_TAG_LEN: usize = 16;
+pub const OSDP3_KEY_LEN: usize = 32;
+pub const OSDP3_RND_LEN: usize = 16;
+pub const OSDP3_CUID_LEN: usize = 8;
+pub const OSDP3_CRYPTOGRAM_LEN: usize = 32;
+pub const OSDP3_NONCE_LEN: usize = 12;
+pub const OSDP3_TAG_LEN: usize = 16;
 
-pub type osdp_sc2_kmac_cb = Option<
+pub type osdp3_kmac_cb = Option<
     unsafe extern "C" fn(
         user: *mut c_void,
         key: *const u8,
@@ -1194,7 +1194,7 @@ pub type osdp_sc2_kmac_cb = Option<
     ) -> osdp_status_t,
 >;
 
-pub type osdp_sc2_gcm_encrypt_cb = Option<
+pub type osdp3_gcm_encrypt_cb = Option<
     unsafe extern "C" fn(
         user: *mut c_void,
         key: *const u8,
@@ -1208,7 +1208,7 @@ pub type osdp_sc2_gcm_encrypt_cb = Option<
     ) -> osdp_status_t,
 >;
 
-pub type osdp_sc2_gcm_decrypt_cb = Option<
+pub type osdp3_gcm_decrypt_cb = Option<
     unsafe extern "C" fn(
         user: *mut c_void,
         key: *const u8,
@@ -1222,7 +1222,7 @@ pub type osdp_sc2_gcm_decrypt_cb = Option<
     ) -> osdp_status_t,
 >;
 
-pub type osdp_sc2_ecb_cb = Option<
+pub type osdp3_ecb_cb = Option<
     unsafe extern "C" fn(
         user: *mut c_void,
         key: *const u8,
@@ -1232,31 +1232,31 @@ pub type osdp_sc2_ecb_cb = Option<
 >;
 
 #[repr(C)]
-pub struct osdp_sc2_crypto_t {
-    pub kmac256: osdp_sc2_kmac_cb,
-    pub aes256_gcm_encrypt: osdp_sc2_gcm_encrypt_cb,
-    pub aes256_gcm_decrypt: osdp_sc2_gcm_decrypt_cb,
-    pub aes256_ecb_encrypt: osdp_sc2_ecb_cb,
+pub struct osdp3_crypto_t {
+    pub kmac256: osdp3_kmac_cb,
+    pub aes256_gcm_encrypt: osdp3_gcm_encrypt_cb,
+    pub aes256_gcm_decrypt: osdp3_gcm_decrypt_cb,
+    pub aes256_ecb_encrypt: osdp3_ecb_cb,
     pub rand_bytes: osdp_sc_rand_cb,
     pub user: *mut c_void,
 }
 
 #[repr(C)]
-pub struct osdp_sc2_session_keys_t {
-    pub s_enc: [u8; OSDP_SC2_KEY_LEN],
-    pub s_nonce: [u8; OSDP_SC2_KEY_LEN],
+pub struct osdp3_session_keys_t {
+    pub s_enc: [u8; OSDP3_KEY_LEN],
+    pub s_nonce: [u8; OSDP3_KEY_LEN],
 }
 
 #[repr(C)]
-pub struct osdp_sc2_session_t {
-    pub keys: osdp_sc2_session_keys_t,
-    pub cuid: [u8; OSDP_SC2_CUID_LEN],
+pub struct osdp3_session_t {
+    pub keys: osdp3_session_keys_t,
+    pub cuid: [u8; OSDP3_CUID_LEN],
     pub counter: u32,
     pub established: bool,
 }
 
 extern "C" {
-    pub fn osdp_sc2_session_init(session: *mut osdp_sc2_session_t);
+    pub fn osdp3_session_init(session: *mut osdp3_session_t);
 }
 
 // ====================================================================
@@ -1411,17 +1411,17 @@ mod pd_ffi {
     }
 
     #[repr(C)]
-    pub struct osdp_pd_sc2_t {
-        pub crypto: osdp_sc2_crypto_t,
+    pub struct osdp_pd_osdp3_t {
+        pub crypto: osdp3_crypto_t,
         pub crypto_set: bool,
-        pub scbk: [u8; OSDP_SC2_KEY_LEN],
+        pub scbk: [u8; OSDP3_KEY_LEN],
         pub scbk_set: bool,
-        pub cuid: [u8; OSDP_SC2_CUID_LEN],
+        pub cuid: [u8; OSDP3_CUID_LEN],
         pub cuid_set: bool,
-        pub session: osdp_sc2_session_t,
+        pub session: osdp3_session_t,
         pub got_chlng: bool,
-        pub rnd_a: [u8; OSDP_SC2_RND_LEN],
-        pub rnd_b: [u8; OSDP_SC2_RND_LEN],
+        pub rnd_a: [u8; OSDP3_RND_LEN],
+        pub rnd_b: [u8; OSDP3_RND_LEN],
     }
 
     /// Status providers for osdp_LSTAT / ISTAT / OSTAT / RSTAT. A NULL member
@@ -1515,7 +1515,7 @@ mod pd_ffi {
 
         pub sc: osdp_pd_sc_t,
 
-        pub sc2: osdp_pd_sc2_t,
+        pub osdp3: osdp_pd_osdp3_t,
 
         pub leds: [osdp_pd_led_slot_t; OSDP_PD_MAX_LEDS],
         pub led_cb: osdp_pd_led_cb,
@@ -1541,7 +1541,7 @@ mod pd_ffi {
         pub ft_total: u32,
         pub ft_received: u32,
 
-        // Opt-in SC2 asymmetric-pairing driver (osdp::pd_pair). Opaque here;
+        // Opt-in OSDP 3 asymmetric-pairing driver (osdp::pd_pair). Opaque here;
         // Rust does not expose pairing yet (that is a later phase), so this is
         /* Status providers for osdp_LSTAT / ISTAT / OSTAT / RSTAT. */
         pub status: osdp_pd_status_provider_t,
@@ -1722,10 +1722,10 @@ mod pd_ffi {
         pub fn osdp_pd_set_sc_cuid(pd: *mut osdp_pd_t, cuid: *const u8);
         pub fn osdp_pd_sc_established(pd: *const osdp_pd_t) -> bool;
 
-        pub fn osdp_pd_set_sc2_crypto(pd: *mut osdp_pd_t, crypto: *const osdp_sc2_crypto_t);
-        pub fn osdp_pd_set_sc2_scbk(pd: *mut osdp_pd_t, scbk: *const u8);
-        pub fn osdp_pd_set_sc2_cuid(pd: *mut osdp_pd_t, cuid: *const u8);
-        pub fn osdp_pd_sc2_established(pd: *const osdp_pd_t) -> bool;
+        pub fn osdp_pd_set_osdp3_crypto(pd: *mut osdp_pd_t, crypto: *const osdp3_crypto_t);
+        pub fn osdp_pd_set_osdp3_scbk(pd: *mut osdp_pd_t, scbk: *const u8);
+        pub fn osdp_pd_set_osdp3_cuid(pd: *mut osdp_pd_t, cuid: *const u8);
+        pub fn osdp_pd_osdp3_established(pd: *const osdp_pd_t) -> bool;
     }
 } // mod pd_ffi
 
@@ -1802,14 +1802,14 @@ mod acu_ffi {
 
         pub sc_session: osdp_sc_session_t,
 
-        // Secure Channel 2 slot state (mirror of the C additions).
-        pub sc2_scbk_set: bool,
-        pub sc2_scbk: [u8; OSDP_SC2_KEY_LEN],
-        pub sc2_phase: osdp_acu_sc_phase_t,
-        pub sc2_rnd_a: [u8; OSDP_SC2_RND_LEN],
-        pub sc2_rnd_b: [u8; OSDP_SC2_RND_LEN],
-        pub sc2_cuid: [u8; OSDP_SC2_CUID_LEN],
-        pub sc2_session: osdp_sc2_session_t,
+        // OSDP 3 slot state (mirror of the C additions).
+        pub osdp3_scbk_set: bool,
+        pub osdp3_scbk: [u8; OSDP3_KEY_LEN],
+        pub osdp3_phase: osdp_acu_sc_phase_t,
+        pub osdp3_rnd_a: [u8; OSDP3_RND_LEN],
+        pub osdp3_rnd_b: [u8; OSDP3_RND_LEN],
+        pub osdp3_cuid: [u8; OSDP3_CUID_LEN],
+        pub osdp3_session: osdp3_session_t,
     }
 
     #[repr(C)]
@@ -1914,8 +1914,8 @@ mod acu_ffi {
         pub integrity: osdp_integrity_t,
         pub sc_crypto: osdp_sc_crypto_t,
         pub sc_crypto_set: bool,
-        pub sc2_crypto: osdp_sc2_crypto_t,
-        pub sc2_crypto_set: bool,
+        pub osdp3_crypto: osdp3_crypto_t,
+        pub osdp3_crypto_set: bool,
         pub sc_event_cb: osdp_acu_sc_event_cb,
         pub sc_event_user: *mut c_void,
 
@@ -1985,14 +1985,17 @@ mod acu_ffi {
         ) -> osdp_status_t;
         pub fn osdp_acu_is_pd_sc_established(acu: *const osdp_acu_t, pd_address: u8) -> bool;
 
-        pub fn osdp_acu_set_sc2_crypto(acu: *mut osdp_acu_t, crypto: *const osdp_sc2_crypto_t);
-        pub fn osdp_acu_set_pd_sc2_scbk(
+        pub fn osdp_acu_set_osdp3_crypto(acu: *mut osdp_acu_t, crypto: *const osdp3_crypto_t);
+        pub fn osdp_acu_set_pd_osdp3_scbk(
             acu: *mut osdp_acu_t,
             pd_address: u8,
             scbk: *const u8,
         ) -> osdp_status_t;
-        pub fn osdp_acu_start_sc2_handshake(acu: *mut osdp_acu_t, pd_address: u8) -> osdp_status_t;
-        pub fn osdp_acu_is_pd_sc2_established(acu: *const osdp_acu_t, pd_address: u8) -> bool;
+        pub fn osdp_acu_start_osdp3_handshake(
+            acu: *mut osdp_acu_t,
+            pd_address: u8,
+        ) -> osdp_status_t;
+        pub fn osdp_acu_is_pd_osdp3_established(acu: *const osdp_acu_t, pd_address: u8) -> bool;
 
         pub fn osdp_acu_set_led_handler(
             acu: *mut osdp_acu_t,

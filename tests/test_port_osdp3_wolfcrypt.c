@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* Contract tests for the SC2 half of ports/wolfcrypt. The SC2 behaviour of
- * its AES is covered by the *_wolfcrypt re-run of the whole SC2 suite; this
+/* Contract tests for the OSDP 3 half of ports/wolfcrypt. The OSDP 3 behaviour of
+ * its AES is covered by the *_wolfcrypt re-run of the whole OSDP 3 suite; this
  * file covers what that re-run cannot see: independent AES-256 and GCM
  * vectors, the plaintext wipe on a bad tag, in-place operation, how the two
  * setters compose with a caller's vtable, the opt-in DRBG, and argument and
  * lifecycle refusals. */
 
-#include "osdp_sc2_wolfcrypt.h"
+#include "osdp3_wolfcrypt.h"
 #include "kmac.h"   /* vendor/tiny-kmac: the reference for the KMAC cross-check */
 #include "unity.h"
 
@@ -73,14 +73,14 @@ static const uint8_t k_gcm_tag[16] = {
 };
 
 /* Same paper, Test Case 13: all-zero key and IV, no plaintext, no AAD — the
- * shape of an SC2 message with nothing to encrypt. */
+ * shape of an OSDP 3 message with nothing to encrypt. */
 static const uint8_t k_gcm_tc13_tag[16] = {
     0x53, 0x0F, 0x8A, 0xFB, 0xC7, 0x45, 0x36, 0xB9,
     0xA9, 0x63, 0xB4, 0xF1, 0xC4, 0xCB, 0x73, 0x8B,
 };
 
-static osdp_sc2_wolfcrypt_t g_ctx;
-static osdp_sc2_crypto_t    g_vt;
+static osdp3_wolfcrypt_t g_ctx;
+static osdp3_crypto_t    g_vt;
 
 static osdp_status_t sentinel_kmac(void *user, const uint8_t *k, size_t kl,
                                    const uint8_t *d, size_t dl,
@@ -104,19 +104,19 @@ void setUp(void)
 
 void tearDown(void)
 {
-    osdp_sc2_wolfcrypt_free(&g_ctx);
+    osdp3_wolfcrypt_free(&g_ctx);
 }
 
 static void test_fips197_aes256_block(void)
 {
     uint8_t out[16];
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     TEST_ASSERT_EQUAL(OSDP_OK,
         g_vt.aes256_ecb_encrypt(g_vt.user, k_aes_key, k_aes_pt, out));
     TEST_ASSERT_EQUAL_MEMORY(k_aes_ct, out, sizeof(out));
 
-    /* In place, as SC2's nonce derivation calls it. */
+    /* In place, as OSDP 3's nonce derivation calls it. */
     memcpy(out, k_aes_pt, sizeof(out));
     TEST_ASSERT_EQUAL(OSDP_OK,
         g_vt.aes256_ecb_encrypt(g_vt.user, k_aes_key, out, out));
@@ -127,7 +127,7 @@ static void test_gcm_tc16_encrypt_and_decrypt(void)
 {
     uint8_t ct[sizeof(k_gcm_pt)], pt[sizeof(k_gcm_pt)], tag[16];
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
 
     TEST_ASSERT_EQUAL(OSDP_OK,
         g_vt.aes256_gcm_encrypt(g_vt.user, k_gcm_key, k_gcm_iv,
@@ -147,7 +147,7 @@ static void test_gcm_in_place_both_directions(void)
 {
     uint8_t buf[sizeof(k_gcm_pt)], tag[16];
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
 
     memcpy(buf, k_gcm_pt, sizeof(buf));
     TEST_ASSERT_EQUAL(OSDP_OK,
@@ -170,7 +170,7 @@ static void test_gcm_empty_payload(void)
     static const uint8_t zero_iv[12]  = { 0 };
     uint8_t tag[16];
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     TEST_ASSERT_EQUAL(OSDP_OK,
         g_vt.aes256_gcm_encrypt(g_vt.user, zero_key, zero_iv,
                                 NULL, 0, NULL, 0, NULL, tag));
@@ -186,7 +186,7 @@ static void test_gcm_bad_tag_rejects_and_wipes(void)
 {
     uint8_t bad_tag[16], pt[sizeof(k_gcm_pt)];
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
 
     memcpy(bad_tag, k_gcm_tag, sizeof(bad_tag));
     bad_tag[15] ^= 0x01;
@@ -209,7 +209,7 @@ static void test_gcm_bad_tag_rejects_and_wipes(void)
     TEST_ASSERT_EACH_EQUAL_UINT8(0, pt, sizeof(pt));
 }
 
-#if OSDP_SC2_WOLFCRYPT_HAS_KMAC
+#if OSDP3_WOLFCRYPT_HAS_KMAC
 
 /* NIST SP 800-185 KMAC256 Sample #5: the empty customization string is
  * exactly the HAL's KMAC256, so this goes through the vtable. */
@@ -229,16 +229,16 @@ static void test_kmac256_sp800_185_sample5(void)
     for (size_t i = 0; i < sizeof(key); i++)  { key[i]  = (uint8_t)(0x40 + i); }
     for (size_t i = 0; i < sizeof(data); i++) { data[i] = (uint8_t)i; }
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     TEST_ASSERT_EQUAL(OSDP_OK,
         g_vt.kmac256(g_vt.user, key, sizeof(key), data, sizeof(data),
                      out, sizeof(out)));
     TEST_ASSERT_EQUAL_MEMORY(expect, out, sizeof(out));
 }
 
-/* Cross-check against vendor/tiny-kmac (the SC2 test backend) around the
+/* Cross-check against vendor/tiny-kmac (the OSDP 3 test backend) around the
  * KMAC256 rate (136 bytes), with empty and long keys, at the 32-byte output
- * SC2 asks for and a longer one. */
+ * OSDP 3 asks for and a longer one. */
 static void test_kmac256_matches_tiny_kmac(void)
 {
     static const size_t key_lens[]  = { 0, 16, 32, 135, 136, 200 };
@@ -248,7 +248,7 @@ static void test_kmac256_matches_tiny_kmac(void)
     for (size_t i = 0; i < sizeof(key); i++)  { key[i]  = (uint8_t)(i * 7 + 1); }
     for (size_t i = 0; i < sizeof(data); i++) { data[i] = (uint8_t)(i * 13 + 5); }
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     for (size_t k = 0; k < sizeof(key_lens) / sizeof(key_lens[0]); k++) {
         for (size_t d = 0; d < sizeof(data_lens) / sizeof(data_lens[0]); d++) {
             for (size_t o = 0; o < sizeof(out_lens) / sizeof(out_lens[0]); o++) {
@@ -270,7 +270,7 @@ static void test_setter_owns_kmac_leaves_rand_alone(void)
     g_vt.kmac256    = sentinel_kmac;
     g_vt.rand_bytes = sentinel_rand;
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     TEST_ASSERT_NOT_NULL(g_vt.kmac256);
     TEST_ASSERT_TRUE(g_vt.kmac256 != sentinel_kmac);
     TEST_ASSERT_EQUAL_PTR(sentinel_rand, g_vt.rand_bytes);
@@ -287,7 +287,7 @@ static void test_setter_leaves_kmac_and_rand_alone(void)
     g_vt.kmac256    = sentinel_kmac;
     g_vt.rand_bytes = sentinel_rand;
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     TEST_ASSERT_EQUAL_PTR(sentinel_kmac, g_vt.kmac256);
     TEST_ASSERT_EQUAL_PTR(sentinel_rand, g_vt.rand_bytes);
     TEST_ASSERT_NOT_NULL(g_vt.aes256_gcm_encrypt);
@@ -296,16 +296,16 @@ static void test_setter_leaves_kmac_and_rand_alone(void)
     TEST_ASSERT_EQUAL_PTR(&g_ctx, g_vt.user);
 }
 
-#endif /* OSDP_SC2_WOLFCRYPT_HAS_KMAC */
+#endif /* OSDP3_WOLFCRYPT_HAS_KMAC */
 
 static void test_rng_is_opt_in_and_draws(void)
 {
     uint8_t a[32] = { 0 }, b[32] = { 0 };
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     TEST_ASSERT_NULL(g_vt.rand_bytes);
 
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_rng(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_rng(&g_ctx, &g_vt));
     TEST_ASSERT_NOT_NULL(g_vt.rand_bytes);
     TEST_ASSERT_EQUAL(OSDP_OK, g_vt.rand_bytes(g_vt.user, a, sizeof(a)));
     TEST_ASSERT_EQUAL(OSDP_OK, g_vt.rand_bytes(g_vt.user, b, sizeof(b)));
@@ -315,21 +315,21 @@ static void test_rng_is_opt_in_and_draws(void)
 
 static void test_refusals(void)
 {
-    osdp_sc2_crypto_t other;
+    osdp3_crypto_t other;
     uint8_t           out[16];
 
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
-        osdp_sc2_wolfcrypt_aes256(NULL, &g_vt));
+        osdp3_wolfcrypt_aes256(NULL, &g_vt));
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
-        osdp_sc2_wolfcrypt_aes256(&g_ctx, NULL));
+        osdp3_wolfcrypt_aes256(&g_ctx, NULL));
 
     /* The DRBG setter needs an initialised context bound to that vtable. */
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
-        osdp_sc2_wolfcrypt_rng(&g_ctx, &g_vt));
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_wolfcrypt_aes256(&g_ctx, &g_vt));
+        osdp3_wolfcrypt_rng(&g_ctx, &g_vt));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp3_wolfcrypt_aes256(&g_ctx, &g_vt));
     memset(&other, 0, sizeof(other));
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
-        osdp_sc2_wolfcrypt_rng(&g_ctx, &other));
+        osdp3_wolfcrypt_rng(&g_ctx, &other));
 
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
         g_vt.aes256_ecb_encrypt(NULL, k_aes_key, k_aes_pt, out));
@@ -338,15 +338,15 @@ static void test_refusals(void)
                                 NULL, 4, k_gcm_pt, 16, out, out));
 
     /* After free the callbacks refuse rather than touch a dead Aes. */
-    osdp_sc2_wolfcrypt_free(&g_ctx);
+    osdp3_wolfcrypt_free(&g_ctx);
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
         g_vt.aes256_ecb_encrypt(g_vt.user, k_aes_key, k_aes_pt, out));
-#if OSDP_SC2_WOLFCRYPT_HAS_KMAC
+#if OSDP3_WOLFCRYPT_HAS_KMAC
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
         g_vt.kmac256(g_vt.user, k_aes_key, 32, k_aes_pt, 16, out, 16));
 #endif
-    osdp_sc2_wolfcrypt_free(&g_ctx);   /* twice is fine */
-    osdp_sc2_wolfcrypt_free(NULL);
+    osdp3_wolfcrypt_free(&g_ctx);   /* twice is fine */
+    osdp3_wolfcrypt_free(NULL);
 }
 
 int main(void)
@@ -357,7 +357,7 @@ int main(void)
     RUN_TEST(test_gcm_in_place_both_directions);
     RUN_TEST(test_gcm_empty_payload);
     RUN_TEST(test_gcm_bad_tag_rejects_and_wipes);
-#if OSDP_SC2_WOLFCRYPT_HAS_KMAC
+#if OSDP3_WOLFCRYPT_HAS_KMAC
     RUN_TEST(test_kmac256_sp800_185_sample5);
     RUN_TEST(test_kmac256_matches_tiny_kmac);
     RUN_TEST(test_setter_owns_kmac_leaves_rand_alone);

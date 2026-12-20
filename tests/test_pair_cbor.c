@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* Phase 1 tests for the canonical-CBOR codec used by OSDP-SC2 pairing
+/* Phase 1 tests for the canonical-CBOR codec used by OSDP 3 pairing
  * (C509 certificates + the pairing message bodies). No crypto involved. */
 
 #include "osdp/osdp_cbor.h"

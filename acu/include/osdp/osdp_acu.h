@@ -8,8 +8,8 @@
 #include "osdp/osdp_frame.h"
 #include "osdp/osdp_led_state.h"
 #include "osdp/osdp_sc.h"
-#include "osdp/osdp_sc2.h"
-#include "osdp/osdp_sc2_crypto.h"
+#include "osdp/osdp3.h"
+#include "osdp/osdp3_crypto.h"
 #include "osdp/osdp_sc_crypto.h"
 #include "osdp/osdp_stream.h"
 #include "osdp/osdp_types.h"
@@ -227,18 +227,18 @@ typedef struct osdp_acu_pd_slot {
      * keys + rolling MAC chain live in here. Phase 5b will use it. */
     osdp_sc_session_t     sc_session;
 
-    /* ---- Secure Channel 2 state (opt-in via osdp_acu_set_pd_sc2_scbk).
-     * Parallel to the SC1 fields above but for OSDP-SC2 (AES-256-GCM /
-     * KMAC256). SC2 is device-key only — no SCBK-D. A slot uses either
-     * SC1 or SC2, never both at once; sc2_phase reuses the SC1 phase
+    /* ---- OSDP 3 state (opt-in via osdp_acu_set_pd_osdp3_scbk).
+     * Parallel to the OSDP 2 fields above but for OSDP 3 (AES-256-GCM /
+     * KMAC256). OSDP 3 is device-key only — no SCBK-D. A slot uses either
+     * OSDP 2 or OSDP 3, never both at once; osdp3_phase reuses the OSDP 2 phase
      * enum (IDLE → AWAITING_CCRYPT → AWAITING_RMAC_I → ESTABLISHED). */
-    bool                  sc2_scbk_set;
-    uint8_t               sc2_scbk[OSDP_SC2_KEY_LEN];
-    osdp_acu_sc_phase_t   sc2_phase;
-    uint8_t               sc2_rnd_a[OSDP_SC2_RND_LEN];
-    uint8_t               sc2_rnd_b[OSDP_SC2_RND_LEN];
-    uint8_t               sc2_cuid [OSDP_SC2_CUID_LEN];
-    osdp_sc2_session_t    sc2_session;
+    bool                  osdp3_scbk_set;
+    uint8_t               osdp3_scbk[OSDP3_KEY_LEN];
+    osdp_acu_sc_phase_t   osdp3_phase;
+    uint8_t               osdp3_rnd_a[OSDP3_RND_LEN];
+    uint8_t               osdp3_rnd_b[OSDP3_RND_LEN];
+    uint8_t               osdp3_cuid [OSDP3_CUID_LEN];
+    osdp3_session_t    osdp3_session;
 } osdp_acu_pd_slot_t;
 
 /* ---- Reply / timeout events --------------------------------------------*/
@@ -399,12 +399,12 @@ typedef struct osdp_acu {
     osdp_sc_crypto_t            sc_crypto;
     bool                        sc_crypto_set;
 
-    /* Secure Channel 2 HAL — one shared SC2 crypto vtable across slots. */
-    osdp_sc2_crypto_t           sc2_crypto;
-    bool                        sc2_crypto_set;
+    /* OSDP 3 HAL — one shared OSDP 3 crypto vtable across slots. */
+    osdp3_crypto_t           osdp3_crypto;
+    bool                        osdp3_crypto_set;
 
     /* SC event callback — fires on handshake completion or failure.
-     * Shared by SC1 and SC2 (the event carries only the PD address and
+     * Shared by OSDP 2 and OSDP 3 (the event carries only the PD address and
      * kind, not which channel version). */
     osdp_acu_sc_event_cb        sc_event_cb;
     void                       *sc_event_user;
@@ -566,32 +566,32 @@ osdp_status_t osdp_acu_start_sc_handshake(osdp_acu_t *acu,
 bool osdp_acu_is_pd_sc_established(const osdp_acu_t *acu,
                                    uint8_t           pd_address);
 
-/* ---- Secure Channel 2 configuration ------------------------------------
+/* ---- OSDP 3 configuration ------------------------------------
  *
- * Parallel to the SC1 setters, independent and opt-in. SC2 is
- * device-key only (no SCBK-D). Bind the SC2 crypto vtable + a per-PD
- * 32-byte SCBK, then call osdp_acu_start_sc2_handshake. The shared
+ * Parallel to the OSDP 2 setters, independent and opt-in. OSDP 3 is
+ * device-key only (no SCBK-D). Bind the OSDP 3 crypto vtable + a per-PD
+ * 32-byte SCBK, then call osdp_acu_start_osdp3_handshake. The shared
  * sc_event handler reports the result. */
 
-/* Bind the SC2 crypto HAL (KMAC256 + AES-256-GCM + AES-256 block +
- * RNG) used for every SC2 operation across every PD. Copied. */
-void osdp_acu_set_sc2_crypto(osdp_acu_t               *acu,
-                             const osdp_sc2_crypto_t  *crypto);
+/* Bind the OSDP 3 crypto HAL (KMAC256 + AES-256-GCM + AES-256 block +
+ * RNG) used for every OSDP 3 operation across every PD. Copied. */
+void osdp_acu_set_osdp3_crypto(osdp_acu_t               *acu,
+                             const osdp3_crypto_t  *crypto);
 
-/* Set the per-PD 32-byte AES-256 SCBK for SC2. */
-osdp_status_t osdp_acu_set_pd_sc2_scbk(osdp_acu_t   *acu,
+/* Set the per-PD 32-byte AES-256 SCBK for OSDP 3. */
+osdp_status_t osdp_acu_set_pd_osdp3_scbk(osdp_acu_t   *acu,
                                        uint8_t       pd_address,
-                                       const uint8_t scbk[OSDP_SC2_KEY_LEN]);
+                                       const uint8_t scbk[OSDP3_KEY_LEN]);
 
-/* Initiate an OSDP-SC2 handshake with the given PD: sends CHLNG
+/* Initiate an OSDP 3 handshake with the given PD: sends CHLNG
  * (SCS_21) immediately; subsequent ticks drive CCRYPT → SCRYPT →
  * RMAC_I and fire the sc_event handler. Same return contract as
  * osdp_acu_start_sc_handshake. */
-osdp_status_t osdp_acu_start_sc2_handshake(osdp_acu_t *acu,
+osdp_status_t osdp_acu_start_osdp3_handshake(osdp_acu_t *acu,
                                            uint8_t     pd_address);
 
-/* True iff the PD slot's SC2 session has reached ESTABLISHED. */
-bool osdp_acu_is_pd_sc2_established(const osdp_acu_t *acu,
+/* True iff the PD slot's OSDP 3 session has reached ESTABLISHED. */
+bool osdp_acu_is_pd_osdp3_established(const osdp_acu_t *acu,
                                    uint8_t           pd_address);
 
 #ifdef __cplusplus

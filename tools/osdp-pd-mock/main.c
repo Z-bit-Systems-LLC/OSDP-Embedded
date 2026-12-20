@@ -28,9 +28,9 @@
 #include "osdp/osdp_pd.h"
 #include "osdp/osdp_replies.h"
 #include "osdp/osdp_sc.h"
-#include "osdp/osdp_sc2.h"
+#include "osdp/osdp3.h"
 #include "osdp/osdp_sc_crypto.h"
-#include "sc2_adapter.h"
+#include "osdp3_adapter.h"
 #include "serial.h"
 
 #include <signal.h>
@@ -510,11 +510,11 @@ typedef struct cli {
         SC_NONE,
         SC_SCBKD,
         SC_SCBK_CUSTOM,
-        SC_SCBK2          /* OSDP-SC2: 32-byte AES-256 SCBK */
+        SC_SCBK2          /* OSDP 3: 32-byte AES-256 SCBK */
     }            sc_mode;
     uint8_t      sc_custom_key[OSDP_SC_KEY_LEN];
-    uint8_t      sc2_key[OSDP_SC2_KEY_LEN];
-    bool         pair;          /* SC2 asymmetric pairing; supersedes sc_mode */
+    uint8_t      osdp3_key[OSDP3_KEY_LEN];
+    bool         pair;          /* OSDP 3 asymmetric pairing; supersedes sc_mode */
     int          verbose;
     bool         tamper;        /* report tamper in osdp_LSTATR */
     unsigned int card_every_ms; /* 0 = off; queue an osdp_RAW this often */
@@ -537,12 +537,12 @@ static void usage(const char *prog)
         "  --run-ms N         exit after N ms via the normal shutdown path\n"
         "  --baud N           baud rate (default 9600)\n"
         "  --sc=MODE          Secure Channel: 'off' (default), 'scbkd' (SCBK-D),\n"
-        "                                     'scbk:HEX32' (SC1 custom 16-byte key),\n"
-        "                                     'scbk2:HEX64' (SC2 AES-256 32-byte key)\n"
-        "  --pair             SC2 asymmetric pairing (ML-KEM-768 / ML-DSA-44).\n"
-        "                       Configures SC2 with NO pre-shared key and waits\n"
+        "                                     'scbk:HEX32' (OSDP 2 custom 16-byte key),\n"
+        "                                     'scbk2:HEX64' (OSDP 3 AES-256 32-byte key)\n"
+        "  --pair             OSDP 3 asymmetric pairing (ML-KEM-768 / ML-DSA-44).\n"
+        "                       Configures OSDP 3 with NO pre-shared key and waits\n"
         "                       for an ACU to pair; the derived SCBK is applied in\n"
-        "                       place, so the ACU's next CHLNG establishes SC2 on\n"
+        "                       place, so the ACU's next CHLNG establishes OSDP 3 on\n"
         "                       the same connection. Overrides --sc. Uses a\n"
         "                       demonstration credential — see osdp-pair-provision.\n"
         "  --tamper           report a tamper condition in osdp_LSTATR\n"
@@ -614,8 +614,8 @@ static bool parse_args(int argc, char **argv, cli_t *out)
             } else if (strcmp(mode, "scbkd") == 0) {
                 out->sc_mode = SC_SCBKD;
             } else if (strncmp(mode, "scbk2:", 6) == 0) {
-                if (!parse_hex_keyn(mode + 6, out->sc2_key,
-                                    OSDP_SC2_KEY_LEN)) {
+                if (!parse_hex_keyn(mode + 6, out->osdp3_key,
+                                    OSDP3_KEY_LEN)) {
                     fprintf(stderr,
                             "--sc=scbk2:HEX requires 64 hex chars (32 bytes)\n");
                     return false;
@@ -825,25 +825,25 @@ int main(int argc, char **argv)
      * (derived from our PDID), and the requested key all need to be
      * set before the first inbound CHLNG / SCRYPT. */
     if (cli.pair) {
-        /* Pairing mode: SC2 is configured except for its key, because
+        /* Pairing mode: OSDP 3 is configured except for its key, because
          * deriving that key is exactly what pairing is for. The SCBK lands in
-         * pd->sc2 when the exchange completes, and the ACU's next CHLNG then
+         * pd->osdp3 when the exchange completes, and the ACU's next CHLNG then
          * runs the ordinary SCS_21..28 handshake on the same connection. */
-        uint8_t cuid[OSDP_SC2_CUID_LEN];
+        uint8_t cuid[OSDP3_CUID_LEN];
         cuid_from_pdid(&app.pdid, cuid);
-        osdp_pd_set_sc2_crypto(&pd, pd_mock_sc2_crypto());
-        osdp_pd_set_sc2_cuid  (&pd, cuid);
+        osdp_pd_set_osdp3_crypto(&pd, pd_mock_osdp3_crypto());
+        osdp_pd_set_osdp3_cuid  (&pd, cuid);
         if (!pd_mock_pair_attach(&pd, &g_pair)) {
             serial_close(serial);
             return 1;
         }
     } else if (cli.sc_mode == SC_SCBK2) {
-        /* OSDP-SC2: AES-256-GCM / KMAC256, 32-byte SCBK, 8-byte cUID. */
-        uint8_t cuid[OSDP_SC2_CUID_LEN];
+        /* OSDP 3: AES-256-GCM / KMAC256, 32-byte SCBK, 8-byte cUID. */
+        uint8_t cuid[OSDP3_CUID_LEN];
         cuid_from_pdid(&app.pdid, cuid);
-        osdp_pd_set_sc2_crypto(&pd, pd_mock_sc2_crypto());
-        osdp_pd_set_sc2_cuid  (&pd, cuid);
-        osdp_pd_set_sc2_scbk  (&pd, cli.sc2_key);
+        osdp_pd_set_osdp3_crypto(&pd, pd_mock_osdp3_crypto());
+        osdp_pd_set_osdp3_cuid  (&pd, cuid);
+        osdp_pd_set_osdp3_scbk  (&pd, cli.osdp3_key);
     } else if (cli.sc_mode != SC_NONE) {
         uint8_t cuid[OSDP_SC_CUID_LEN];
         cuid_from_pdid(&app.pdid, cuid);
@@ -888,10 +888,10 @@ int main(int argc, char **argv)
             "osdp-pd-mock: PD listening on %s @ %u baud, address 0x%02x,"
             " SC=%s (Ctrl-C to exit)\n",
             cli.port, cli.baud, cli.address,
-            cli.pair                      ? "SC2 via pairing (no pre-shared key)"
+            cli.pair                      ? "OSDP 3 via pairing (no pre-shared key)"
           : cli.sc_mode == SC_NONE        ? "off"
           : cli.sc_mode == SC_SCBKD       ? "SCBK-D"
-          : cli.sc_mode == SC_SCBK2       ? "SC2 (AES-256)"
+          : cli.sc_mode == SC_SCBK2       ? "OSDP 3 (AES-256)"
                                           : "SCBK (custom)");
     if (cli.pair) {
         fprintf(stderr,
@@ -942,7 +942,7 @@ int main(int argc, char **argv)
 
         if (cli.sc_mode != SC_NONE) {
             const bool sc_now = (cli.sc_mode == SC_SCBK2)
-                                    ? osdp_pd_sc2_established(&pd)
+                                    ? osdp_pd_osdp3_established(&pd)
                                     : osdp_pd_sc_established(&pd);
             if (sc_now != sc_was_up) {
                 fprintf(stderr, "=== Secure Channel%s %s ===\n",

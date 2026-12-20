@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-#include "sc2_adapter.h"
+#include "osdp3_adapter.h"
 
 #include "aes.h"    /* vendor/tiny-aes/aes.h, AES256 + renamed via tiny_aes256 */
 #include "gcm.h"    /* vendor/tiny-gcm */
@@ -81,7 +81,7 @@ static osdp_status_t adapter_rand(void *user, uint8_t *out, size_t len)
     return OSDP_OK;
 }
 
-void acu_mock_sc2_seed_rand(uint32_t seed)
+void acu_mock_osdp3_seed_rand(uint32_t seed)
 {
     if (seed == 0U) {
         srand((unsigned int)time(NULL));
@@ -91,7 +91,7 @@ void acu_mock_sc2_seed_rand(uint32_t seed)
     g_seeded = 1;
 }
 
-static const osdp_sc2_crypto_t k_vtable = {
+static const osdp3_crypto_t k_vtable = {
     .kmac256            = adapter_kmac,
     .aes256_gcm_encrypt = adapter_gcm_encrypt,
     .aes256_gcm_decrypt = adapter_gcm_decrypt,
@@ -100,7 +100,7 @@ static const osdp_sc2_crypto_t k_vtable = {
     .user               = NULL,
 };
 
-const osdp_sc2_crypto_t *acu_mock_sc2_crypto(void)
+const osdp3_crypto_t *acu_mock_osdp3_crypto(void)
 {
     return &k_vtable;
 }

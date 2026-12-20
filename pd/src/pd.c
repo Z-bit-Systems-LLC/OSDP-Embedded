@@ -8,7 +8,7 @@
 #include "osdp/osdp_multipart.h"
 #include "osdp/osdp_replies.h"
 #include "osdp/osdp_sc.h"
-#include "osdp/osdp_sc2.h"
+#include "osdp/osdp3.h"
 
 #include "pd_internal.h"
 
@@ -458,7 +458,7 @@ static bool clear_command_allowed_pre_sc(uint8_t code)
  * — e.g. an internal handler error). */
 static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
 {
-    /* SC2 asymmetric pairing (opt-in). A cleartext osdp_PAIR — or a POLL
+    /* OSDP 3 asymmetric pairing (opt-in). A cleartext osdp_PAIR — or a POLL
      * while a multi-fragment Message 2 is mid-delivery — is handled by the
      * attached pairing driver through its hook, entirely ahead of the SC and
      * application paths. Dispatched through the pointer so pd.c carries no
@@ -478,12 +478,12 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
     /* Secure Channel: SCB-bearing frames (the SCS_11..14 handshake and the
      * SCS_15..18 operational traffic) go to the SC handler if the application
      * has supplied enough configuration; otherwise fall back to the
-     * historical "NAK 0x05" behaviour. SC2 SCB types (0x21..0x28) route
-     * to the SC2 state machine; the SC1 types (0x11..0x18) to SC1. */
+     * historical "NAK 0x05" behaviour. OSDP 3 SCB types (0x21..0x28) route
+     * to the OSDP 3 state machine; the OSDP 2 types (0x11..0x18) to OSDP 2. */
     if (cmd->has_scb) {
         if (cmd->scb_type >= OSDP_SCS_21 && cmd->scb_type <= OSDP_SCS_28) {
-            if (osdp_pd_internal_sc2_configured(pd)) {
-                return osdp_pd_internal_handle_sc2_into_tx(pd, cmd);
+            if (osdp_pd_internal_osdp3_configured(pd)) {
+                return osdp_pd_internal_handle_osdp3_into_tx(pd, cmd);
             }
             size_t n = 0;
             if (build_nak(pd, cmd, OSDP_NAK_UNSUPPORTED_SCB, &n) != OSDP_OK) {
@@ -506,7 +506,7 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
      *
      * Sequence 0 is the ACU's connection-restart sentinel (spec 5.9): it is
      * only sent when the link is being (re)started, so any Secure Channel
-     * session the PD still believes in is stale and is dropped — SC1 and SC2
+     * session the PD still believes in is stale and is dropped — OSDP 2 and OSDP 3
      * alike — WITHOUT that counting as an interleaving violation. Dropping the
      * session is all SQN 0 buys, though: the command still has to satisfy the
      * secure-mode allowlist below. Once a PD is keyed for full security only
@@ -522,9 +522,9 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
             osdp_sc_session_init(&pd->sc.session);
             pd->sc.got_chlng = false;
         }
-        if (pd->sc2.session.established) {
-            osdp_sc2_session_init(&pd->sc2.session);
-            pd->sc2.got_chlng = false;
+        if (pd->osdp3.session.established) {
+            osdp3_session_init(&pd->osdp3.session);
+            pd->osdp3.got_chlng = false;
         }
     } else {
         if (pd->sc.session.established) {
@@ -534,9 +534,9 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
             (void)build_nak(pd, cmd, OSDP_NAK_ENCRYPTION_REQUIRED, &n);
             return n;
         }
-        if (pd->sc2.session.established) {
-            osdp_sc2_session_init(&pd->sc2.session);
-            pd->sc2.got_chlng = false;
+        if (pd->osdp3.session.established) {
+            osdp3_session_init(&pd->osdp3.session);
+            pd->osdp3.got_chlng = false;
             size_t n = 0;
             (void)build_nak(pd, cmd, OSDP_NAK_ENCRYPTION_REQUIRED, &n);
             return n;
@@ -554,7 +554,7 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
      * NAK 0x06 is one of the few replies the spec permits in the clear, so
      * build_nak's plaintext frame is correct even when a session was active a
      * moment ago. */
-    if ((pd->sc.scbk_set || pd->sc2.scbk_set) &&
+    if ((pd->sc.scbk_set || pd->osdp3.scbk_set) &&
         !clear_command_allowed_pre_sc(cmd->code)) {
         size_t n = 0;
         (void)build_nak(pd, cmd, OSDP_NAK_ENCRYPTION_REQUIRED, &n);
@@ -564,7 +564,7 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
     /* Decide the reply. Everything that knows what a command MEANS —
      * library-handled osdp_COMSET / osdp_FILETRANSFER, the application
      * handler, the KEYSET hook, reader-state observation — lives in the
-     * shared dispatch (pd_dispatch.c) so the plaintext, SC1 and SC2 paths
+     * shared dispatch (pd_dispatch.c) so the plaintext, OSDP 2 and OSDP 3 paths
      * cannot drift apart. All that is left here is plaintext framing. */
     osdp_pd_reply_t reply;
     const osdp_pd_dispatch_outcome_t outcome =
@@ -675,8 +675,8 @@ static void process_frame(osdp_pd_t *pd, const osdp_frame_t *cmd)
         osdp_pd_internal_apply_comset(pd);
     }
 
-    /* Deterministic cleartext->SC2 handoff: the pairing driver applies a
-     * freshly-derived SCBK to the SC2 channel strictly AFTER its Result reply
+    /* Deterministic cleartext->OSDP 3 handoff: the pairing driver applies a
+     * freshly-derived SCBK to the OSDP 3 channel strictly AFTER its Result reply
      * has been transmitted (above). Idempotent; a no-op unless a Result was
      * just sent. */
     if (pd->pair != NULL) {
@@ -799,11 +799,11 @@ static size_t max_payload_for_cap(const osdp_pd_t *pd, size_t cap)
     size_t        max = 0;
     osdp_status_t s;
 
-    if (pd->sc2.session.established) {
+    if (pd->osdp3.session.established) {
         shape.has_scb    = true;
         shape.scb_length = OSDP_SCB_MIN_LEN;
         shape.scb_type   = OSDP_SCS_28;   /* data-bearing PD→ACU */
-        s = osdp_sc2_max_payload(&shape, pd->tx_cap, &max);
+        s = osdp3_max_payload(&shape, pd->tx_cap, &max);
     } else if (pd->sc.session.established) {
         shape.has_scb    = true;
         shape.scb_length = OSDP_SCB_MIN_LEN;
@@ -1460,46 +1460,46 @@ bool osdp_pd_sc_established(const osdp_pd_t *pd)
     return pd->sc.session.established;
 }
 
-/* ---- Secure Channel 2 configuration -------------------------------------*/
+/* ---- OSDP 3 configuration -------------------------------------*/
 
-void osdp_pd_set_sc2_crypto(osdp_pd_t               *pd,
-                            const osdp_sc2_crypto_t *crypto)
+void osdp_pd_set_osdp3_crypto(osdp_pd_t               *pd,
+                            const osdp3_crypto_t *crypto)
 {
     if (pd == NULL || crypto == NULL) {
         return;
     }
-    pd->sc2.crypto     = *crypto;
-    pd->sc2.crypto_set = true;
-    osdp_sc2_session_init(&pd->sc2.session);
-    pd->sc2.got_chlng  = false;
+    pd->osdp3.crypto     = *crypto;
+    pd->osdp3.crypto_set = true;
+    osdp3_session_init(&pd->osdp3.session);
+    pd->osdp3.got_chlng  = false;
 }
 
-void osdp_pd_set_sc2_scbk(osdp_pd_t     *pd,
-                          const uint8_t  scbk[OSDP_SC2_KEY_LEN])
+void osdp_pd_set_osdp3_scbk(osdp_pd_t     *pd,
+                          const uint8_t  scbk[OSDP3_KEY_LEN])
 {
     if (pd == NULL || scbk == NULL) {
         return;
     }
-    (void)memcpy(pd->sc2.scbk, scbk, OSDP_SC2_KEY_LEN);
-    pd->sc2.scbk_set = true;
+    (void)memcpy(pd->osdp3.scbk, scbk, OSDP3_KEY_LEN);
+    pd->osdp3.scbk_set = true;
 }
 
-void osdp_pd_set_sc2_cuid(osdp_pd_t     *pd,
-                          const uint8_t  cuid[OSDP_SC2_CUID_LEN])
+void osdp_pd_set_osdp3_cuid(osdp_pd_t     *pd,
+                          const uint8_t  cuid[OSDP3_CUID_LEN])
 {
     if (pd == NULL || cuid == NULL) {
         return;
     }
-    (void)memcpy(pd->sc2.cuid, cuid, OSDP_SC2_CUID_LEN);
-    pd->sc2.cuid_set = true;
+    (void)memcpy(pd->osdp3.cuid, cuid, OSDP3_CUID_LEN);
+    pd->osdp3.cuid_set = true;
 }
 
-bool osdp_pd_sc2_established(const osdp_pd_t *pd)
+bool osdp_pd_osdp3_established(const osdp_pd_t *pd)
 {
     if (pd == NULL) {
         return false;
     }
-    return pd->sc2.session.established;
+    return pd->osdp3.session.established;
 }
 
 void osdp_pd_tick(osdp_pd_t *pd)

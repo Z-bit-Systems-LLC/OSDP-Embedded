@@ -5,7 +5,7 @@
 #define OSDP_PAIR_WOLFCRYPT_H
 
 /* osdp_pair_crypto_t backend over wolfCrypt (wolfSSL): ML-KEM-768,
- * ML-DSA-44, SHA-256, HMAC-SHA256 and HKDF-SHA256 for SC2 asymmetric
+ * ML-DSA-44, SHA-256, HMAC-SHA256 and HKDF-SHA256 for OSDP 3 asymmetric
  * pairing. The production counterpart of ports/pqclean, and a drop-in for
  * it: fed the same random bytes, both produce byte-identical keys,
  * ciphertexts, shared secrets and signatures (tests/test_port_pair_wolfcrypt.c

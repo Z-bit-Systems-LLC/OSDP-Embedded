@@ -434,73 +434,73 @@ caller-supplied buffers, the remaining v2.2 codecs, status providers, the
 event queue, the PDCAP check and multi-part — is Iteration 9 below, which
 tracks it against this branch rather than against `main`.
 
-## Iteration 7 — Secure Channel 2 (in progress)
+## Iteration 7 — OSDP 3 (in progress)
 
-**Goal:** OSDP-SC2, the quantum-resistant secure channel (AES-256-GCM
+**Goal:** OSDP 3, the quantum-resistant secure channel (AES-256-GCM
 message protection + KMAC256-derived session keys), as a **parallel**
-implementation to SC1 in the SCS_21..28 security-block range. Agreed
-2026-07-01. Verified against the OSDP.Net `feature/osdp-sc2` reference
-and the OSDP-SC2 annex sample-session vectors.
+implementation to OSDP 2 in the SCS_21..28 security-block range. Agreed
+2026-07-01. Verified against the OSDP.Net `feature/osdp3` reference
+and the OSDP 3 annex sample-session vectors.
 
 Locked decisions: AES-256-GCM is a **HAL callback** (the core never
 implements GHASH); KMAC256 + AES-256 block are HAL callbacks too;
-**separate `osdp_sc2_*` types** (not extensions of the SC1 vtable/
-session); device-specific-key only (no SCBK-D install mode); no SC1/SC2
+**separate `osdp3_*` types** (not extensions of the OSDP 2 vtable/
+session); device-specific-key only (no SCBK-D install mode); no OSDP 2/OSDP 3
 negotiation (the ACU picks via the CHLNG SCB type).
 
 - ☑ **Phase 0: Frame layer.** `OSDP_SCS_21..28`; `osdp_scb_mac_len()`
-  returns the trailing-tag size per SCB type (4 B SC1 / 16 B SC2 GCM
+  returns the trailing-tag size per SCB type (4 B OSDP 2 / 16 B OSDP 3 GCM
   tag); `osdp_scb_is_encrypted` covers SCS_27/28. For SCS_27/28 the
   command/reply CODE byte is inside the ciphertext.
-- ☑ **Phase 1: Crypto HAL + primitives.** `osdp_sc2_crypto.h`
+- ☑ **Phase 1: Crypto HAL + primitives.** `osdp3_crypto.h`
   (kmac256 / aes256_gcm_encrypt+decrypt / aes256_ecb_encrypt / rand),
-  `osdp_sc2.h`, `core/src/sc2/{keys,crypto,session}.c`: KMAC256 session
+  `osdp3.h`, `core/src/osdp3/{keys,crypto,session}.c`: KMAC256 session
   keys, AES-256-CBC (chained) client/server cryptograms, nonce from
   cUID + shared counter. Test/tool backend: vendored `vendor/tiny-kmac`
   (Keccak-f1600 + cSHAKE256 + KMAC256), `vendor/tiny-gcm` (AES-256-GCM
   over `tiny_aes256`; the AES-256 build renames its symbols so one
   binary can link both AES sizes). Known-answer tests match the annex
   (S-ENC, S-NONCE, both cryptograms, nonce@0).
-- ☑ **Phase 2: GCM wrap/unwrap + session.** `core/src/sc2/wrap.c`:
+- ☑ **Phase 2: GCM wrap/unwrap + session.** `core/src/osdp3/wrap.c`:
   AAD = the 7-byte header incl. security block; shared message counter
   advances on both wrap and unwrap. Reproduces both annex operational
   frames (POLL@0, ACK@1) byte-for-byte incl. GCM tag and CRC.
-- ☑ **Phase 3: PD side.** `pd/src/pd_sc2.c` (SCS_21..24 handshake +
-  SCS_25..28 operational), `osdp_pd_set_sc2_*` API, KEYSET KeyType 0x02
-  (32-byte SCBK). **Live-validated against OSDP.Net's SC2 ACU** over a
+- ☑ **Phase 3: PD side.** `pd/src/pd_osdp3.c` (SCS_21..24 handshake +
+  SCS_25..28 operational), `osdp_pd_set_osdp3_*` API, KEYSET KeyType 0x02
+  (32-byte SCBK). **Live-validated against OSDP.Net's OSDP 3 ACU** over a
   serial pair via `osdp-pd-mock --sc=scbk2:HEX64`.
-- ☑ **Phase 4: ACU side.** `acu/src/acu_sc2.c`,
-  `osdp_acu_start_sc2_handshake`, transparent SCS_27 wrap of every
-  command once ESTABLISHED, SC2 session-loss (GCM auth fail / plaintext
+- ☑ **Phase 4: ACU side.** `acu/src/acu_osdp3.c`,
+  `osdp_acu_start_osdp3_handshake`, transparent SCS_27 wrap of every
+  command once ESTABLISHED, OSDP 3 session-loss (GCM auth fail / plaintext
   during established / SQN=0 reset / offline timeout). `osdp-acu-mock
   --sc=scbk2:HEX64` for live interop against OSDP.Net PDConsole.
-- ☑ **Phase 5: PD↔ACU SC2 loopback.** `tests/test_loopback_sc2.c`:
+- ☑ **Phase 5: PD↔ACU OSDP 3 loopback.** `tests/test_loopback_osdp3.c`:
   both real state machines complete the handshake, round-trip
   POLL/ID/CAP under SCS_27/28, keep the shared counter in lockstep
   across 8 commands, and the ACU tears down on a tampered tag and on
   offline timeout — the validated PD exercising the ACU end to end.
 - ☑ **Phase 6: Rust + MCP + docs.** FFI mirrors (`sys.rs`) + C source
-  list (`build.rs`) grown for SC2. Safe Rust `ScCrypto2` trait +
-  `Pd::set_sc2_*` / `Acu::set_sc2_*` / `start_sc2_handshake`;
-  `examples/loopback_sc2.rs` validates it against RustCrypto backends
+  list (`build.rs`) grown for OSDP 3. Safe Rust `Osdp3Crypto` trait +
+  `Pd::set_osdp3_*` / `Acu::set_osdp3_*` / `start_osdp3_handshake`;
+  `examples/loopback_osdp3.rs` validates it against RustCrypto backends
   (aes-gcm + tiny-keccak KMAC256). osdp-mcp `pd_configure` gains
   `sc_mode="scbk2"` (64-hex SCBK) driving an AES-256-GCM virtual PD, with
-  the reader badge showing the SC2 posture. Both interop tools
+  the reader badge showing the OSDP 3 posture. Both interop tools
   (`osdp-pd-mock`, `osdp-acu-mock`) speak `--sc=scbk2:HEX64`. Docs:
   PLAN.md + CLAUDE.md.
 
-## Iteration 8 — SC2 asymmetric device pairing (planned)
+## Iteration 8 — OSDP 3 asymmetric device pairing (planned)
 
 **Goal:** certificate-based (asymmetric, post-quantum) initialization for
-Secure Channel 2 — a cleartext pairing exchange that runs **once, before**
-any secure channel and whose only output is the 32-byte SC2 SCBK. After
+OSDP 3 — a cleartext pairing exchange that runs **once, before**
+any secure channel and whose only output is the 32-byte OSDP 3 SCBK. After
 pairing derives the SCBK, the existing SCS_21..28 handshake + record layer
 (Iteration 7) run unchanged with that key. This is a new opt-in front-end
-that provisions the key the SC2 code already consumes; the SC2 record layer
+that provisions the key the OSDP 3 code already consumes; the OSDP 3 record layer
 is untouched. Agreed 2026-07-05. Full design, wire protocol, crypto, key
 schedule, memory budget, and test vectors: **[pairing-design.md](pairing-design.md)**.
 
-Mirrors OSDP.Net `feature/osdp-sc2` (`src/OSDP.Net/Pairing/`,
+Mirrors OSDP.Net `feature/osdp3` (`src/OSDP.Net/Pairing/`,
 `docs/pairing-overview.md`) byte-for-byte — an EDHOC-style mutual-auth key
 agreement over **ML-KEM-768** (KEM) + **ML-DSA-44** (deterministic
 signatures + a compact C509 CBOR cert PKI) + **HKDF/HMAC/SHA-256**. Rides
@@ -515,7 +515,7 @@ Locked decisions (2026-07-05):
   the boundary. Memory is a first-class constraint (~15–20 KB of
   provisioning-time buffers; see pairing-design.md §7).
 - **Crypto fully pluggable via a new `osdp_pair_crypto_t` HAL** (ML-KEM-768
-  / ML-DSA-44 / SHA-256 / HMAC-SHA256 / HKDF), exactly like the SC1/SC2
+  / ML-DSA-44 / SHA-256 / HMAC-SHA256 / HKDF), exactly like the OSDP 2/OSDP 3
   HALs. The core vendors **zero** PQC code. **Tests/CI use vendored PQClean**
   (ML-KEM-768 + ML-DSA-44 + SHA-256 under `vendor/pqclean/`, CC0), self-
   contained like tiny-*, so KATs run hermetically on the existing Linux CI
@@ -574,7 +574,7 @@ Locked decisions (2026-07-05):
   delivered as osdp_PAIRR over successive POLLs, Result inline on the
   Msg3-completing PAIR, 30 s timeout, opt-in NAK gate, `established`
   callback surfacing the peer identity, and the §5.1 handoff (SCBK applied
-  to `pd->sc2` in place strictly **after** the Result is transmitted). Rust
+  to `pd->osdp3` in place strictly **after** the Result is transmitted). Rust
   FFI `sys.rs` grown by the one trailing `pair` pointer (loopback example +
   suite green). Integration test `tests/test_pd_pair.c`: a real `osdp_pd`
   completes pairing against a simulated ACU over an in-memory wire and
@@ -585,19 +585,19 @@ Locked decisions (2026-07-05):
   Complete, ML-KEM keygen/decaps, PD auth, sig_P + mac_P verify (KEM-mismatch
   catch), Msg3 sign, SCBK derive, mac_R verify. ☐ **Driver** —
   `acu/src/acu_pair.c` (fragment send, multipart receive, per-message
-  timeout, rejection surfacing) + start the SC2 handshake immediately on the
+  timeout, rejection surfacing) + start the OSDP 3 handshake immediately on the
   same connection.
   Both sessions validated by `tests/test_pair_session.c`: full loopback
   derives an **identical SCBK** end-to-end over PQClean, plus untrusted-CA,
   tampered-Msg3, and bad-Result-MAC negatives.
 - ☐ **Phase 6: PD↔ACU loopback.** `tests/test_loopback_pair.c`: both real
-  state machines derive an identical SCBK, then the **in-place cleartext→SC2
-  handoff on the same wire** feeds the existing SC2 handshake + a POLL/ACK
+  state machines derive an identical SCBK, then the **in-place cleartext→OSDP 3
+  handoff on the same wire** feeds the existing OSDP 3 handshake + a POLL/ACK
   under SCS_27 — full provisioning-through-operation in-process; untrusted-CA
   / tampered-Msg2/3 / persist-fail negatives.
 - ☐ **Phase 7: Live interop (WolfSSL).** WolfSSL `osdp_pair_crypto_t`
   binding for the interop tools; tools gain a pairing mode; live-validate vs
-  OSDP.Net `feature/osdp-sc2` over a serial pair. (Hermetic KATs already run
+  OSDP.Net `feature/osdp3` over a serial pair. (Hermetic KATs already run
   on PQClean from Phase 1; this phase is the production-backend + on-wire
   cross-check.)
 - ☐ **Phase 8: Rust + MCP + docs.** `PairCrypto` trait + pair APIs; `sys.rs`
@@ -607,7 +607,7 @@ Locked decisions (2026-07-05):
 
 Bring the PD to full OSDP v2.2.2 command/reply coverage, and move protocol
 mechanics the application currently re-implements (poll-response queues,
-status replies) into the library. Targets `feature/osdp-sc2`; every phase
+status replies) into the library. Targets `feature/osdp3`; every phase
 branches off it and merges back `--no-ff`. `main` is never a direct target.
 
 Measured against Annex A.1/A.2 at the start: 12 of 25 commands and 14 of 21
@@ -616,11 +616,11 @@ replies had codecs. Deferred to a separate plan: biometric
 5.11), and PIV/crypto-auth (PIVDATA, GENAUTH, CRAUTH + replies).
 
 Verification tiers: unit tests gate every phase merge; live OSDP.Net + real
-ACU hardware gates `main`-branch commits only; one end-to-end SC2 live
+ACU hardware gates `main`-branch commits only; one end-to-end OSDP 3 live
 validation at the end of the plan.
 
-- ☑ **Phase 0: Land `main` on the SC2 branch.** Resolved the `pd/src/pd.c`
-  conflict (main's NAK 0x01/0x06 clear-text policy vs SC2's pairing hook and
+- ☑ **Phase 0: Land `main` on the OSDP 3 branch.** Resolved the `pd/src/pd.c`
+  conflict (main's NAK 0x01/0x06 clear-text policy vs OSDP 3's pairing hook and
   SCS_21..28 routing) and `README.md`. Settled the clear-text policy as two
   independent parts: SQN 0 resets a stale session without being a violation;
   the secure-mode allowlist (ID/CAP/COMSET) applies at *every* SQN, so
@@ -629,10 +629,10 @@ validation at the end of the plan.
   `osdp_pd_internal_dispatch()` owns what a command *means* (library-handled
   COMSET/FILETRANSFER, the app handler, the KEYSET hook, LED/BUZ observation)
   for all three channels; each caller keeps only its framing. Fixed a live
-  bug: `pd_sc2.c` intercepted neither COMSET nor FILETRANSFER, so under SC2
+  bug: `pd_osdp3.c` intercepted neither COMSET nor FILETRANSFER, so under OSDP 3
   the PD never adopted a new address and file transfers never reached the
   receiver. Also fixed `tiny_aes256`'s PUBLIC `AES256` defines leaking into
-  the SC1 AES-128 backend and corrupting every SC1 key — invisible to unit
+  the OSDP 2 AES-128 backend and corrupting every OSDP 2 key — invisible to unit
   tests because the two backends always link into separate executables.
 - ☑ **Phase 2: Caller-supplied buffers + sizing constants.**
   `osdp_pd_set_buffers()` rebinds any of four working regions (`tx`,
@@ -648,17 +648,17 @@ validation at the end of the plan.
   `osdp_pd_t` mirror: `osdp_pd_init` writes self-referential pointers, so
   C-computed addresses can be compared against Rust-computed ones.
   Also removed the fixed 256-byte stack scratches in `osdp_sc_wrap_frame`
-  and `osdp_sc2_unwrap_frame`, which had capped every Secure Channel message
+  and `osdp3_unwrap_frame`, which had capped every Secure Channel message
   there regardless of the buffers bound — so a PD could advertise 512 in
   PDCAP and then fail to produce anything over ~240 under SC. Both now work
-  directly in the caller's buffer: SC1 encrypts into the ciphertext's final
+  directly in the caller's buffer: OSDP 2 encrypts into the ciphertext's final
   position (`osdp_frame_payload_offset`, new; `osdp_frame_build` skips the
-  copy when the payload already equals its destination), SC2 decrypts into
+  copy when the payload already equals its destination), OSDP 3 decrypts into
   the caller's buffer and shifts the data over the code byte (so `plain_cap`
   now needs payload + 1). No API break and no extra memory — caller-supplied
   scratch would have needed a fifth PD region. Adds the sizing helpers a
   fragmenter needs: `osdp_frame_max_payload`, `osdp_sc_max_payload`,
-  `osdp_sc2_max_payload`, and `osdp_pd_max_reply_payload`, each tested
+  `osdp3_max_payload`, and `osdp_pd_max_reply_payload`, each tested
   against what `build`/`wrap` actually accepts rather than against restated
   arithmetic. **Phase 6's multi-part transport is now unblocked.**
 - ☐ **Phase 3: Missing codecs.** 8 commands (LSTAT, ISTAT, OSTAT, RSTAT,
@@ -666,7 +666,7 @@ validation at the end of the plan.
   MFGSTATR, MFGERRR), one TU each, plus `dispatch_classify.c` entries.
 - ☑ **Phase 4: State machine mechanics.** All of it lands inside
   `osdp_pd_internal_dispatch`, so every addition works identically in the
-  clear, under SC1 and under SC2.
+  clear, under OSDP 2 and under OSDP 3.
   - *Status providers* (`osdp_pd_set_status_provider`) answer LSTAT / ISTAT /
     OSTAT / RSTAT. Members are independent — a NULL one falls through to
     `cmd_cb`, so existing consumers that hand-build an osdp_LSTATR are
@@ -711,7 +711,7 @@ validation at the end of the plan.
   OSDP_STREAM_BUFFER_LEN that hold at the defaults and not under
   -DOSDP_PD_BUF_LEN=1024 -DOSDP_STREAM_BUFFER_LEN=800; both now bind their
   own buffers instead.
-- ☑ **Phase 6: Multi-part transport (spec 5.10).** SC2 pairing's fragment
+- ☑ **Phase 6: Multi-part transport (spec 5.10).** OSDP 3 pairing's fragment
   carrier and reassembler lifted into `core/src/shared/multipart.c` +
   `osdp_multipart.h` as `osdp_mp_*`, with `core/src/pair/` re-pointed at it —
   its header was byte-identical to spec Table 4, so there is now one copy
@@ -769,5 +769,5 @@ validation at the end of the plan.
 - Full-capture replay: extend `test_capture_replay` from the handshake
   alone (SCS_11..14) to all 592 frames in `sc-monitor-current.osdpcap`,
   including SCS_15..18 operational traffic.
-- SC2: SCS_25/26 (authenticated-only, dev/test) interop validation
-  against OSDP.Net; SC2 session-expiry counter-rollover handling.
+- OSDP 3: SCS_25/26 (authenticated-only, dev/test) interop validation
+  against OSDP.Net; OSDP 3 session-expiry counter-rollover handling.

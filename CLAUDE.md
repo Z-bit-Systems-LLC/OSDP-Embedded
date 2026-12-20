@@ -36,17 +36,17 @@ seems to need a change, raise it explicitly with the user first.
    `src/dispatch/` and are linked only when the consumer wants bulk
    routing (e.g. a Monitor).
 7. **Build system: CMake.** Test framework: **Unity** (vendored).
-8. **Scope: OSDP v2.2 baseline command/reply set, plus Secure Channel
-   (SC1) and Secure Channel 2 (SC2).** Currently implemented: Layer 1
+8. **Scope: OSDP v2.2 baseline command/reply set, plus the OSDP 2 and
+   OSDP 3 secure channels.** Currently implemented: Layer 1
    framing, the full v2.2 command/reply set (baseline plus osdp_KEYSET /
    LSTAT / ISTAT / OSTAT / RSTAT / ABORT / ACURXSIZE / KEEPACTIVE / MFG
-   and their replies), PD-side state machine (with SC1 + SC2), ACU-side
-   state machine (with SC1 + SC2), PD-side file transfer
+   and their replies), PD-side state machine (with OSDP 2 + OSDP 3), ACU-side
+   state machine (with OSDP 2 + OSDP 3), PD-side file transfer
    (osdp_FILETRANSFER / osdp_FTSTAT), and multi-part transport (spec
-   5.10) carrying fragmented osdp_MFG. SC2 is the quantum-resistant
+   5.10) carrying fragmented osdp_MFG. OSDP 3 is the quantum-resistant
    channel (AES-256-GCM + KMAC256) built as a parallel implementation in
    the SCS_21..28 range; both sides are live-validated against OSDP.Net's
-   `feature/osdp-sc2`. Still deferred: biometric, PIV / credential-set
+   `feature/osdp3`. Still deferred: biometric, PIV / credential-set
    messages and their multi-part replies, multi-record messages, ACU-side
    file transfer. See [docs/PLAN.md](docs/PLAN.md) for what's done and
    what's next.
@@ -64,8 +64,8 @@ core/include/osdp/
   osdp_sc_crypto.h    # AES-128 ECB + RNG HAL (consumer-supplied)
   osdp_sc.h           # Secure Channel primitives: keys, cryptograms,
                       # MAC, CBC, payload, frame wrap/unwrap
-  osdp_sc2_crypto.h   # SC2 HAL: KMAC256 + AES-256-GCM + AES-256 + RNG
-  osdp_sc2.h          # SC2 primitives: keys, cryptograms, nonce,
+  osdp3_crypto.h   # OSDP 3 HAL: KMAC256 + AES-256-GCM + AES-256 + RNG
+  osdp3.h          # OSDP 3 primitives: keys, cryptograms, nonce,
                       # frame wrap/unwrap (AES-256-GCM)
 
 core/src/
@@ -74,23 +74,23 @@ core/src/
   replies/            # reply_<name>.c — model + decode + build per reply
   dispatch/           # opt-in bulk routing; references every codec
   sc/                 # keys.c, mac.c, cbc.c, payload.c, session.c,
-                      # wrap.c — Secure Channel (SC1) primitives
-  sc2/                # keys.c, crypto.c, session.c, wrap.c — SC2
+                      # wrap.c — OSDP 2 secure channel primitives
+  osdp3/                # keys.c, crypto.c, session.c, wrap.c — OSDP 3
                       # (AES-256-GCM / KMAC256) primitives
 
 pd/                   # role-specific state machine for the PD side
   include/osdp/osdp_pd.h
   src/pd.c            # baseline state machine (address, SQN, online)
-  src/pd_sc.c         # SC1 handshake (SCS_11..14) + operational SCS_15..18
-  src/pd_sc2.c        # SC2 handshake (SCS_21..24) + operational SCS_25..28
+  src/pd_sc.c         # OSDP 2 handshake (SCS_11..14) + operational SCS_15..18
+  src/pd_osdp3.c        # OSDP 3 handshake (SCS_21..24) + operational SCS_25..28
   src/pd_internal.h
   CMakeLists.txt      # exports osdp::pd
 
 acu/                  # role-specific state machine for the ACU side
   include/osdp/osdp_acu.h
   src/acu.c           # baseline state machine (slots, SQN, timeouts)
-  src/acu_sc.c        # SC1 handshake + operational SC + session-loss
-  src/acu_sc2.c       # SC2 handshake + operational SC2 + session-loss
+  src/acu_sc.c        # OSDP 2 handshake + operational SC + session-loss
+  src/acu_osdp3.c       # OSDP 3 handshake + operational OSDP 3 + session-loss
   src/acu_internal.h
   CMakeLists.txt      # exports osdp::acu
 
@@ -107,16 +107,16 @@ ports/                # bindings of the crypto HALs to real crypto; never
   tiny/               # AES-128 ECB over tiny-AES-c; tests + tools only.
                       # No RNG.
   pqclean/            # ML-KEM-768 / ML-DSA-44 / SHA-256 over PQClean for
-                      # SC2 pairing. Same standing as vendor/: built only
+                      # OSDP 3 pairing. Same standing as vendor/: built only
                       # with tests or tools — a product binds its own.
   wolfcrypt/          # wolfCrypt; opt-in OSDP_PORT_WOLFCRYPT=ON, needs an
                       # installed wolfSSL built with -DWOLFSSL_AESECB=yes.
                       # AES setter + separate opt-in DRBG setter. With tests
                       # on, the SC suite re-runs as test_*_wolfcrypt. CI
                       # builds a pinned wolfSSL (wolfsslRef, cached).
-                      # Also osdp_sc2_wolfcrypt (GCM + AES-256 block, plus
+                      # Also osdp3_wolfcrypt (GCM + AES-256 block, plus
                       # kmac256 via wc_Kmac256Hash when wolfSSL ≥ 5.9.4 has
-                      # WOLFSSL_KMAC — OSDP_SC2_WOLFCRYPT_HAS_KMAC; else the
+                      # WOLFSSL_KMAC — OSDP3_WOLFCRYPT_HAS_KMAC; else the
                       # caller binds it) and
                       # osdp_pair_wolfcrypt (ML-KEM/ML-DSA/HKDF; built only
                       # if wolfSSL has them; byte-identical to ports/pqclean
@@ -225,7 +225,7 @@ when one particular PD needs something different.
 - **`tx`** — the outbound frame under construction and the bytes handed to
   `transport.write()`.
 - **`rx_plain`** — the decrypted plaintext of an inbound SCS_17 / SCS_27
-  command. Was a stack array in `pd_sc.c` / `pd_sc2.c`. **Must not alias
+  command. Was a stack array in `pd_sc.c` / `pd_osdp3.c`. **Must not alias
   `tx`**: the reply an application returns may point into this plaintext, and
   the SC wrap then reads it while writing the outbound frame.
 - **`rpl_cache` / `cmd_cache`** — the spec-5.9 retransmit caches. Rebinding
@@ -237,22 +237,22 @@ the arrays or `sizeof()` — a path that reaches for `pd->tx_buf` directly keeps
 passing field-inspection tests while writing to the wrong memory.
 
 **No fixed internal ceilings on the Secure Channel paths.**
-`osdp_sc_wrap_frame` and `osdp_sc2_unwrap_frame` used to route the
+`osdp_sc_wrap_frame` and `osdp3_unwrap_frame` used to route the
 ciphertext through 256-byte *stack* scratch arrays, which capped every SC
 message there no matter how much capacity the caller supplied. Both now work
 directly in the caller's buffer, so SC message size is bounded by the bound
 buffers alone:
 
-- **SC1 wrap** encrypts into the ciphertext's final position in `out_buf`,
+- **OSDP 2 wrap** encrypts into the ciphertext's final position in `out_buf`,
   located via `osdp_frame_payload_offset`. `osdp_frame_build` detects a
   payload pointer that already equals its destination and skips the copy —
   self-`memcpy` is UB, so this is a check, not a coincidence.
   `osdp_sc_encrypt_payload` already documented that its plaintext may alias
   its ciphertext.
-- **SC2 unwrap** decrypts into the caller's buffer and `memmove`s the data
+- **OSDP 3 unwrap** decrypts into the caller's buffer and `memmove`s the data
   down over the code byte. Consequence: `plain_cap` must hold `code || data`,
   i.e. **one byte more than the payload**. Pinned by
-  `test_sc2_unwrap_needs_one_byte_more_than_the_payload`.
+  `test_osdp3_unwrap_needs_one_byte_more_than_the_payload`.
 
 Raising the constants instead was rejected (1440 bytes of stack per wrap call
 on an MCU), as was caller-supplied scratch (it would need a *fifth* PD
@@ -264,7 +264,7 @@ region, since neither `tx` nor `rx_plain` is free at that moment).
 | --- | --- |
 | `osdp_frame_max_payload(shape, cap, *out)` | largest payload for plain framing |
 | `osdp_sc_max_payload(...)` | same, less spec D.4.5 padding (always ≥1 byte, then rounds to an AES block) |
-| `osdp_sc2_max_payload(...)` | same as plain framing — GCM does not expand |
+| `osdp3_max_payload(...)` | same as plain framing — GCM does not expand |
 | `osdp_pd_max_reply_payload(pd)` | what this PD can send *right now*, resolved against bound TX capacity and the live channel |
 
 Each takes a frame *shape* (header fields only). Every one of their tests
@@ -275,11 +275,11 @@ arithmetic, so the helpers cannot drift from the code they describe.
 ## PD command dispatch — one path for every channel
 
 `pd/src/pd_dispatch.c::osdp_pd_internal_dispatch` decides the reply for one
-accepted command, whatever channel carried it. Plaintext, SC1 and SC2 all
+accepted command, whatever channel carried it. Plaintext, OSDP 2 and OSDP 3 all
 funnel through it once the payload is in the clear; each caller then frames
 the result its own way, which is the only thing that legitimately differs.
 Anything added here works on all three channels at once — that is the point,
-and it exists because the SC2 copy had already drifted (it intercepted
+and it exists because the OSDP 3 copy had already drifted (it intercepted
 neither COMSET nor FILETRANSFER).
 
 It returns an `osdp_pd_dispatch_outcome_t` rather than a status:
@@ -313,7 +313,7 @@ three rules on it, all exceptions, all centralised in
 
 1. sequence number is **always 0**, not the inbound SQN;
 2. it goes out **plaintext even during an established Secure Channel** and
-   must not advance the MAC chain (SC1) or the message counter (SC2) — which
+   must not advance the MAC chain (OSDP 2) or the message counter (OSDP 3) — which
    is why the SC paths return before their wrap rather than framing it
    themselves. One of only three replies allowed outside the SCS format,
    with `osdp_NAK` 0x01 and 0x06;
@@ -328,7 +328,7 @@ state and unwrap the reply cleanly.
 ## Multi-part messages (spec 5.10)
 
 The transport lives in `core/src/shared/multipart.c` + `osdp_multipart.h`
-(`osdp_mp_*`). It was written for SC2 pairing, whose fragment header turned
+(`osdp_mp_*`). It was written for OSDP 3 pairing, whose fragment header turned
 out to be **byte-identical to spec Table 4** rather than merely similar, so
 `core/src/pair/` now uses this one copy rather than keeping its own.
 
@@ -565,6 +565,14 @@ have to synthesize. Both the plaintext (`pd/src/pd.c`) and Secure Channel
   no thread-local storage.
 - All public symbols prefixed `osdp_`. Internal-linkage helpers prefixed
   `osdp_<module>_` and declared `static`.
+  **One exception:** the OSDP 3 secure channel's own primitives and HAL use
+  `osdp3_` / `OSDP3_` (`osdp3_wrap_frame`, `osdp3_crypto_t`,
+  `OSDP3_KEY_LEN`, header `osdp/osdp3.h`), so the token matches OSDP.Net's
+  `OSDP3*` names. Role APIs keep their prefix and carry the same token
+  (`osdp_pd_set_osdp3_crypto`, `osdp_acu_start_osdp3_handshake`). Write
+  "OSDP 3" / "OSDP 2" in prose, never SC2 / SC1: OSDP.Net retired those
+  names in its 6.0.0 rename. The rename changed no wire bytes and no
+  crypto domain strings.
 - Return `osdp_status_t` from anything that can fail; never use errno-style
   global state.
 - No undefined behavior on invalid input. Decoders must defend against
@@ -733,12 +741,12 @@ that aren't explicit in the spec:
 - **Once in secure mode only the discovery commands are answered in the
   clear; sequence 0 resets a stale session but is not an escape hatch.** The
   clear-text (USC) policy has two independent parts, and both are identical
-  for SC1 and SC2:
+  for OSDP 2 and OSDP 3:
 
   1. *Session handling*, split on the sequence number:
      - **SQN 0** is the ACU's connection-restart sentinel (spec 5.9): it is
        only sent when the link is being (re)started, so any session the PD
-       still believes in is stale. The PD drops it — both `sc` and `sc2` —
+       still believes in is stale. The PD drops it — both `sc` and `osdp3` —
        **without** treating it as a violation, and moves on to (2).
      - **SQN != 0 during an established session** is a genuine interleaving
        violation (spec D "Interleaving USC packets during communication in a
@@ -747,7 +755,7 @@ that aren't explicit in the spec:
 
   2. *Secure-mode allowlist*, applied at **every** sequence number including
      0. A PD keyed for full security — an operational SCBK is set for
-     *either* channel version (`sc.scbk_set` or `sc2.scbk_set`), not merely
+     *either* channel version (`sc.scbk_set` or `osdp3.scbk_set`), not merely
      SCBK-D — answers only `osdp_ID`, `osdp_CAP`, `osdp_COMSET` in the clear,
      the commands the ACU needs to find the PD and bring SC up. Everything
      else gets `osdp_NAK 0x06` until a session exists. A PD with no
@@ -760,7 +768,7 @@ that aren't explicit in the spec:
   one message without opening a hole around Secure Channel.
 
   The SCB-bearing handshake (`osdp_CHLNG`/`osdp_SCRYPT`) never reaches the
-  clear-text path, so a re-handshake still works mid-session, and the SC2
+  clear-text path, so a re-handshake still works mid-session, and the OSDP 3
   pairing hook runs ahead of all of this so `osdp_PAIR` is never refused.
   Implemented in `pd/src/pd.c::handle_command_into_tx`.
 - **`osdp_NAK 0x01`/`0x06` and `osdp_BUSY` are the only replies allowed
@@ -784,24 +792,24 @@ that aren't explicit in the spec:
     `sec_blk_data[0] == 0xFF` in RMAC_I, or the offline timeout fires
     while still in `AWAITING_*`.
 
-## Secure Channel 2 conventions
+## OSDP 3 secure channel conventions
 
-SC2 (the quantum-resistant channel: AES-256-GCM message protection +
-KMAC256-derived session keys) is a **parallel** implementation to SC1 in
-the SCS_21..28 range, in `core/src/sc2/`, `pd/src/pd_sc2.c`, and
-`acu/src/acu_sc2.c`. It uses its own HAL (`osdp_sc2_crypto_t`: KMAC256 +
+OSDP 3 (the quantum-resistant channel: AES-256-GCM message protection +
+KMAC256-derived session keys) is a **parallel** implementation to OSDP 2 in
+the SCS_21..28 range, in `core/src/osdp3/`, `pd/src/pd_osdp3.c`, and
+`acu/src/acu_osdp3.c`. It uses its own HAL (`osdp3_crypto_t`: KMAC256 +
 AES-256-GCM encrypt/decrypt + AES-256 block + RNG) and its own session
-type (`osdp_sc2_session_t`) — the SC1 vtable/session are untouched. Both
-sides are live-validated against OSDP.Net's `feature/osdp-sc2`. Rules
-that differ from SC1:
+type (`osdp3_session_t`) — the OSDP 2 vtable/session are untouched. Both
+sides are live-validated against OSDP.Net's `feature/osdp3`. Rules
+that differ from OSDP 2:
 
 - **Device-specific key only.** No SCBK-D install mode. `SEC_BLK_DATA[0]
-  = 0x02` selects SC2 during the SCS_21..24 handshake. There is no
-  SC1/SC2 negotiation — the ACU chooses by which CHLNG it sends; a PD
+  = 0x02` selects OSDP 3 during the SCS_21..24 handshake. There is no
+  OSDP 2/OSDP 3 negotiation — the ACU chooses by which CHLNG it sends; a PD
   that doesn't support the requested version NAKs 0x05.
 - **The code byte is encrypted.** For SCS_27/28 the GCM plaintext is
   `code || data`, so a decoded frame's `code` is a ciphertext byte until
-  `osdp_sc2_unwrap_frame` decrypts it (it returns the real code
+  `osdp3_unwrap_frame` decrypts it (it returns the real code
   separately). SCS_25/26 (auth-only, dev/test) send code+data in the
   clear and fold them into the GCM AAD.
 - **AAD = the 7-byte header incl. the security block**
@@ -811,7 +819,7 @@ that differ from SC1:
 - **One shared message counter**, seeded to 0 at establish and
   incremented on **every** wrap AND unwrap, keeps both peers in lockstep
   and feeds the per-message nonce (`cUID || counter(LE) || 0x80 00 00 00`
-  encrypted with S-NONCE, first 12 bytes). No SC2 traffic is valid until
+  encrypted with S-NONCE, first 12 bytes). No OSDP 3 traffic is valid until
   `session.established`.
 - **RMAC_I (SCS_24) carries no payload** — success/fail is the SCB status
   byte (0x02 ok / 0xFF fail). CCRYPT (SCS_22) is 56 bytes
@@ -819,12 +827,12 @@ that differ from SC1:
   AES-256-CBC (zero IV, genuinely chained across the two blocks — NOT
   ECB), 32 bytes.
 - **KEYSET KeyType 0x02** rotates the 32-byte AES-256 SCBK in place
-  (`pd->sc2.scbk`), same "next handshake" semantics as SC1; malformed
+  (`pd->osdp3.scbk`), same "next handshake" semantics as OSDP 2; malformed
   records NAK 0x09.
 - **Test/tool crypto lives in `vendor/`** (`tiny-gcm` = AES-256-GCM over
   `tiny-aes256`; `tiny-kmac` = Keccak/KMAC256), never in `core/`. The
   AES-256 build renames its symbols (`AES_*`→`AES256_*`) so one binary
-  can link both the AES-128 (SC1) and AES-256 (SC2) tiny-AES builds.
+  can link both the AES-128 (OSDP 2) and AES-256 (OSDP 3) tiny-AES builds.
 - **The Rust FFI mirror is hand-maintained.** Growing a C struct
   (`osdp_pd_t` / `osdp_acu_t`) REQUIRES updating both `rust/osdp/src/sys.rs`
   (the `#[repr(C)]` mirror — a stale one is silent heap corruption at

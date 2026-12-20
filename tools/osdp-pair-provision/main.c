@@ -4,7 +4,7 @@
 /* osdp-pair-provision — issue a PD pairing credential and emit it as a C
  * header a device build can #include.
  *
- * SC2 asymmetric pairing needs three things on the PD before it can run: a
+ * OSDP 3 asymmetric pairing needs three things on the PD before it can run: a
  * C509 device certificate to present, the matching ML-DSA-44 private key, and
  * a trust anchor to authenticate the ACU against. Producing that set is an
  * offline step, not something a PD does at run time, so it lives in a host

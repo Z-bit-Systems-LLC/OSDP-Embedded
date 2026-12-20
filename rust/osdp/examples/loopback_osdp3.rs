@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-//! Pd ↔ Acu Secure Channel 2 round trip in process — the SC2 analogue
+//! Pd ↔ Acu OSDP 3 round trip in process — the OSDP 3 analogue
 //! of `loopback_sc.rs`, and the runtime validation of the safe
-//! [`ScCrypto2`] API and its FFI thunks.
+//! [`Osdp3Crypto`] API and its FFI thunks.
 //!
 //! Wires a [`Pd`] and an [`Acu`] through a shared in-memory wire, both
-//! SC2-configured, drives the SCS_21..24 handshake, then exchanges
+//! OSDP 3-configured, drives the SCS_21..24 handshake, then exchanges
 //! POLL → ACK and ID → PDID under SCS_25..28 (AES-256-GCM). The
-//! `ScCrypto2` provider is backed by the RustCrypto `aes` / `aes-gcm`
+//! `Osdp3Crypto` provider is backed by the RustCrypto `aes` / `aes-gcm`
 //! crates and `tiny-keccak`'s KMAC256 — a real, independent crypto
 //! stack from the C test backend.
 //!
 //! ```sh
-//! cargo run --example loopback_sc2
+//! cargo run --example loopback_osdp3
 //! ```
 
 use std::cell::RefCell;
@@ -30,7 +30,8 @@ use osdp_embedded::acu::{Acu, ReplyEvent, ReplyHandler};
 use osdp_embedded::messages::{OSDP_CMD_ID, OSDP_CMD_POLL, OSDP_REPLY_ACK, OSDP_REPLY_PDID};
 use osdp_embedded::pd::{CommandHandler, Pd, Reply};
 use osdp_embedded::sc::{
-    ScCrypto2, ScEvent, ScEventHandler, ScEventKind, SC2_KEY_LEN, SC2_NONCE_LEN, SC2_TAG_LEN,
+    Osdp3Crypto, ScEvent, ScEventHandler, ScEventKind, OSDP3_KEY_LEN, OSDP3_NONCE_LEN,
+    OSDP3_TAG_LEN,
 };
 use osdp_embedded::Transport;
 
@@ -68,19 +69,19 @@ impl<const PD: bool> Transport for WireAdapter<PD> {
     }
 }
 
-// ---- SC2 crypto provider ---------------------------------------------
+// ---- OSDP 3 crypto provider ---------------------------------------------
 
-struct DemoCrypto2 {
+struct DemoOsdp3Crypto {
     rng_state: u64,
 }
 
-impl DemoCrypto2 {
+impl DemoOsdp3Crypto {
     fn new(seed: u64) -> Self {
         Self { rng_state: seed }
     }
 }
 
-impl ScCrypto2 for DemoCrypto2 {
+impl Osdp3Crypto for DemoOsdp3Crypto {
     fn kmac256(&mut self, key: &[u8], data: &[u8], out: &mut [u8]) -> osdp_embedded::Result<()> {
         // KMAC256 with an empty customization string.
         let mut mac = Kmac::v256(key, &[]);
@@ -91,12 +92,12 @@ impl ScCrypto2 for DemoCrypto2 {
 
     fn aes256_gcm_encrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
-        nonce: &[u8; SC2_NONCE_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
+        nonce: &[u8; OSDP3_NONCE_LEN],
         aad: &[u8],
         pt: &[u8],
         ct: &mut [u8],
-        tag: &mut [u8; SC2_TAG_LEN],
+        tag: &mut [u8; OSDP3_TAG_LEN],
     ) -> osdp_embedded::Result<()> {
         let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
         let mut buf = pt.to_vec();
@@ -110,11 +111,11 @@ impl ScCrypto2 for DemoCrypto2 {
 
     fn aes256_gcm_decrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
-        nonce: &[u8; SC2_NONCE_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
+        nonce: &[u8; OSDP3_NONCE_LEN],
         aad: &[u8],
         ct: &[u8],
-        tag: &[u8; SC2_TAG_LEN],
+        tag: &[u8; OSDP3_TAG_LEN],
         pt: &mut [u8],
     ) -> osdp_embedded::Result<()> {
         let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
@@ -133,7 +134,7 @@ impl ScCrypto2 for DemoCrypto2 {
 
     fn aes256_ecb_encrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
         in_: &[u8; 16],
         out: &mut [u8; 16],
     ) -> osdp_embedded::Result<()> {
@@ -161,7 +162,7 @@ impl ScCrypto2 for DemoCrypto2 {
 const SAMPLE_PDID: [u8; 12] = [
     0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0x01, 0x02, 0x03, 0x04,
 ];
-const SC2_CUID: [u8; 8] = [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7];
+const OSDP3_CUID: [u8; 8] = [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7];
 const SCBK: [u8; 32] = [
     0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
     0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F,
@@ -238,9 +239,9 @@ fn main() {
         wire: Rc::clone(&wire),
     });
     pd.set_command_handler(DemoHandler);
-    pd.set_sc2_crypto(DemoCrypto2::new(0xCAFE_BABE));
-    pd.set_sc2_scbk(&SCBK);
-    pd.set_sc2_cuid(&SC2_CUID);
+    pd.set_osdp3_crypto(DemoOsdp3Crypto::new(0xCAFE_BABE));
+    pd.set_osdp3_scbk(&SCBK);
+    pd.set_osdp3_cuid(&OSDP3_CUID);
 
     let captured = Rc::new(RefCell::new(Captured::default()));
     let mut acu = Acu::new(1);
@@ -253,20 +254,23 @@ fn main() {
     acu.set_sc_event_handler(ScEventCapture {
         inner: Rc::clone(&captured),
     });
-    acu.set_sc2_crypto(DemoCrypto2::new(0xDEAD_BEEF));
+    acu.set_osdp3_crypto(DemoOsdp3Crypto::new(0xDEAD_BEEF));
     acu.register_pd(0, PD_ADDRESS).expect("register_pd");
-    acu.set_pd_sc2_scbk(PD_ADDRESS, &SCBK)
-        .expect("set_pd_sc2_scbk");
+    acu.set_pd_osdp3_scbk(PD_ADDRESS, &SCBK)
+        .expect("set_pd_osdp3_scbk");
 
     // ---- Handshake ----
-    acu.start_sc2_handshake(PD_ADDRESS)
-        .expect("start_sc2_handshake");
+    acu.start_osdp3_handshake(PD_ADDRESS)
+        .expect("start_osdp3_handshake");
     cycle(&mut pd, &mut acu, 8);
 
-    assert!(pd.sc2_established(), "PD never reached SC2 established");
     assert!(
-        acu.is_pd_sc2_established(PD_ADDRESS),
-        "ACU never reached SC2 established"
+        pd.osdp3_established(),
+        "PD never reached OSDP 3 established"
+    );
+    assert!(
+        acu.is_pd_osdp3_established(PD_ADDRESS),
+        "ACU never reached OSDP 3 established"
     );
     {
         let cap = captured.borrow();
@@ -277,7 +281,7 @@ fn main() {
             "handshake leaked into reply_handler"
         );
     }
-    println!("handshake: PD and ACU both report SC2 ESTABLISHED");
+    println!("handshake: PD and ACU both report OSDP 3 ESTABLISHED");
 
     // ---- POLL → ACK (SCS_27/28) ----
     acu.send_command(PD_ADDRESS, OSDP_CMD_POLL, &[])
@@ -303,6 +307,6 @@ fn main() {
     assert_eq!(*reply, OSDP_REPLY_PDID);
     assert_eq!(&payload[..], &SAMPLE_PDID[..]);
 
-    println!("loopback_sc2: handshake + POLL→ACK + ID→PDID under SC2 OK");
+    println!("loopback_osdp3: handshake + POLL→ACK + ID→PDID under OSDP 3 OK");
     println!("  decrypted PDID payload: {:02X?}", payload);
 }

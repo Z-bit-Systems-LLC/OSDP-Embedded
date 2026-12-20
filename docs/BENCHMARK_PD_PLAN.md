@@ -1,4 +1,4 @@
-# Completing the PD for a full SC2 Benchmark run
+# Completing the PD for a full OSDP 3 Benchmark run
 
 Status: **proposed** (awaiting sign-off; nothing below is implemented).
 
@@ -13,8 +13,8 @@ existing transport HAL and the two crypto HALs bound to their silicon. What
 follows is the work remaining to make that integration possible and correct.
 
 Reference for PD-side behaviour: OSDP.Net
-[`docs/pairing-overview.md`](https://github.com/Z-bit-Systems-LLC/OSDP.Net/blob/feature/osdp-sc2/docs/pairing-overview.md)
-(`feature/osdp-sc2`), reviewed 2026-08-09.
+[`docs/pairing-overview.md`](https://github.com/Z-bit-Systems-LLC/OSDP.Net/blob/feature/osdp3/docs/pairing-overview.md)
+(`feature/osdp3`), reviewed 2026-08-09.
 
 ## 1. What the benchmark exercises
 
@@ -22,10 +22,10 @@ Reference for PD-side behaviour: OSDP.Net
 | --- | --- | --- |
 | Interrogation | `osdp_ID`, `osdp_CAP` cleartext; PDCAP sets the pairing fragment size | ✅ via `osdp_pd_set_pdcap`; ⚠️ not on the legacy path (§3.4) |
 | Pairing | one ML-KEM-768 / ML-DSA-44 exchange over `osdp_PAIR` 0xB0 / `osdp_PAIRR` 0x8A | ✅ protocol; ⚠️ conformance gaps (§2) |
-| SC2 | five sessions, each `osdp_ID` + `osdp_CAP` + `osdp_KEYSET` | ✅ `pd_sc2.c`, KEYSET key type 0x02 |
+| OSDP 3 | five sessions, each `osdp_ID` + `osdp_CAP` + `osdp_KEYSET` | ✅ `pd_osdp3.c`, KEYSET key type 0x02 |
 
 The PD responder, the fragment driver, the key schedule, and the deterministic
-cleartext→SC2 handoff are all implemented and tested (`core/src/pair/`,
+cleartext→OSDP 3 handoff are all implemented and tested (`core/src/pair/`,
 `pd/src/pd_pair.c`, seven Unity suites). The handoff already matches the
 overview's critical-timing rule: the SCBK is applied strictly *after* the
 Result is transmitted, so the ACU's following CHLNG lands on a ready PD
@@ -114,8 +114,8 @@ one-line fix but a wire-visible one.
 ### 3.1 Neither crypto backend is shippable
 
 The pairing HAL's only implementation is `tests/pair_test_crypto.c`, a
-**`tests/`-only** CMake target (`tests/CMakeLists.txt:60-66`); the SC2 HAL's
-only implementation is `tools/osdp-pd-mock/sc2_adapter.c`, tool-local. A
+**`tests/`-only** CMake target (`tests/CMakeLists.txt:60-66`); the OSDP 3 HAL's
+only implementation is `tools/osdp-pd-mock/osdp3_adapter.c`, tool-local. A
 firmware project can link neither.
 
 Promote both to first-class, tests-and-tools-and-firmware targets. Two
@@ -127,7 +127,7 @@ carry-over hazards:
 - `tiny_aes256` publishes `AES256=1` and the `AES_*`→`AES256_*` renames as
   **PUBLIC** usage requirements, so anything linking `tiny_gcm` directly gets
   its own sources recompiled against the 256-bit key schedule — which silently
-  corrupts SC1 AES-128 in the same target. The existing `pd_mock_sc2`
+  corrupts OSDP 2 AES-128 in the same target. The existing `pd_mock_osdp3`
   isolation (own static lib, `tiny_gcm`/`tiny_kmac` PRIVATE) must be preserved
   in the move.
 
@@ -198,19 +198,19 @@ usable — 1024-byte fragments into a PD whose buffer defaults to 512. The fix
 is migrating `osdp-pd-mock` to `osdp_pd_set_pdcap` (folded into 4.5), not new
 library work.
 
-Function code 9 currently claims compliance level 1 (AES128). SC2 has no
+Function code 9 currently claims compliance level 1 (AES128). OSDP 3 has no
 SIA-assigned PDCAP value — see §5.3.
 
 ## 4. Phases
 
-### 4.0 — Validate the SC2 half on the bench (no new code)
+### 4.0 — Validate the OSDP 3 half on the bench (no new code)
 
 Run `--mode sc2 --scbk <hex>` against today's `osdp-pd-mock --sc=scbk2:<hex>`
 at 38400 (`--mode sc2` requires `--scbk`; there is no pairing phase to derive
 one). Confirms framing, addressing, and `osdp_ACURXSIZE` handling. The KEYSET
 key-type risk is already retired on paper (§5) — this is the live check.
 
-**Done when:** a report exists with five SC2 sessions and no NAKs.
+**Done when:** a report exists with five OSDP 3 sessions and no NAKs.
 
 ### 4.1 — Close the conformance gaps (§2) — MOSTLY DONE
 
@@ -260,7 +260,7 @@ to end before hardware is in the loop. Migrate it off the hand-built
 gets it fn 10 (§3.4).
 
 **Done when:** a benchmark report covers interrogation, one pairing exchange,
-and five SC2 sessions.
+and five OSDP 3 sessions.
 
 ### 4.6 — Integration guide for reader vendors
 
@@ -351,7 +351,7 @@ Open leads, in the order worth trying:
 
 1. **Validity windows without an RTC (§2.1)** — is the optional-clock-hook
    proposal acceptable, given a NULL hook means no expiry enforcement?
-2. **PDCAP fn 9 under SC2** — leave it at AES128 and let SC2 be discovered by
+2. **PDCAP fn 9 under OSDP 3** — leave it at AES128 and let OSDP 3 be discovered by
    handshake, or mint a provisional value alongside the other provisional
    constants in `osdp_pair.h`?
 3. **Does the deliverable need a reference MCU port**, or is the integration
@@ -360,33 +360,33 @@ Open leads, in the order worth trying:
 
 ## 7. Branch placement
 
-Most of this is pairing work and can only live on `feature/osdp-sc2` —
+Most of this is pairing work and can only live on `feature/osdp3` —
 `core/src/pair/`, `pd/src/pd_pair.c`, `tests/pair_test_crypto.c` and all of
-SC2 are absent from `main`. Three items are SC2-agnostic, exist on `main`
+OSDP 3 are absent from `main`. Three items are OSDP 3-agnostic, exist on `main`
 today in identical form, and are better done there and merged forward.
 
-**Do on `main`, merge into sc2:**
+**Do on `main`, merge into osdp3:**
 
 1. **`osdp-pd-mock`'s PDCAP migration (§3.4).** Both branches carry the same
    hand-built `kDefaultPdcap` + `osdp_pdcap_build` path, and both carry
    `osdp_pd_set_pdcap`. Fixing it on `main` fixes `main`'s tool too, and the
-   region is one sc2 has not diverged in, so it merges clean.
-2. **The `ports/` layout, established with the SC1 backend (§3.1).**
+   region is one osdp3 has not diverged in, so it merges clean.
+2. **The `ports/` layout, established with the OSDP 2 backend (§3.1).**
    `aes_adapter.c` and `sc_test_aes.c` are on `main` in the same tool-local /
-   tests-local form the SC2 and pairing backends are in on sc2. Creating the
-   directory and moving the SC1 backend on `main` means sc2 only *adds* its
+   tests-local form the OSDP 3 and pairing backends are in on osdp3. Creating the
+   directory and moving the OSDP 2 backend on `main` means osdp3 only *adds* its
    two backends rather than inventing the layout independently — exactly the
    "both branches added the same thing at different positions, auto-merge kept
-   both" duplication that bit the first main→sc2 merge.
+   both" duplication that bit the first main→osdp3 merge.
 3. **The outbound fragment-sizing helper (§2.4).** `core/src/shared/multipart.c`
    and `osdp_pd_acu_rx_size` are both on `main`, and `osdp_MFG` is a
    multi-part sender there, so a helper returning
    `min(acu_rx_size, osdp_pd_max_reply_payload(pd))` is generally useful and
-   not pairing-specific. sc2 then just calls it from `pd_pair.c`; that call
-   site stays an sc2 change.
+   not pairing-specific. osdp3 then just calls it from `pd_pair.c`; that call
+   site stays an osdp3 change.
 
-**Everything else is sc2-only:** all the §2 conformance work, promotion of the
-SC2 and pairing backends into `ports/`, the provisioning tool, the
+**Everything else is osdp3-only:** all the §2 conformance work, promotion of the
+OSDP 3 and pairing backends into `ports/`, the provisioning tool, the
 `OSDP_PAIR_MSG_MAX` knobs, WolfSSL, and the stale Iteration 8 heading —
 `main`'s PLAN.md has no Iteration 8 at all.
 
@@ -395,14 +395,14 @@ live OSDP.Net / ACU hardware run while feature branches gate on unit tests
 with one live run at the end. Routing these three through `main` therefore
 buys clean merges at the price of a bench run before they land. Item 2 is the
 one worth the trade — a structural divergence is expensive to undo later.
-Items 1 and 3 are small enough that doing them on sc2 instead is defensible if
+Items 1 and 3 are small enough that doing them on osdp3 instead is defensible if
 you would rather not open `main`.
 
 ## 8. Risks
 
 - **PQC stack on small parts** — tens of KB of stack during pairing on devices
   that may have 32–64 KB of RAM total. Mitigation: measure in 4.4, publish it,
-  and keep "don't enable `osdp::pair`, use pre-shared SC2" a first-class path
+  and keep "don't enable `osdp::pair`, use pre-shared OSDP 3" a first-class path
   rather than a footnote. That path still runs benchmark phase 3.
 - **Fragment sizing** — ~5.3 KB and ~7.7 KB messages through 128-byte default
   fragments; a wrong fn 10 stalls or overruns the transfer.

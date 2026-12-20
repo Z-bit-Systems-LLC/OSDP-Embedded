@@ -263,12 +263,12 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
     }
 
     /* Decide the reply via the shared dispatch, exactly as the plaintext and
-     * SC2 paths do — library-handled osdp_COMSET / osdp_FILETRANSFER, the
+     * OSDP 3 paths do — library-handled osdp_COMSET / osdp_FILETRANSFER, the
      * application handler, the KEYSET hook and reader-state observation all
      * live there. Only the SCS framing below is specific to this path. */
     osdp_pd_reply_t reply;
     const osdp_pd_dispatch_outcome_t outcome =
-        osdp_pd_internal_dispatch(pd, OSDP_PD_CH_SC1, cmd->code,
+        osdp_pd_internal_dispatch(pd, OSDP_PD_CH_OSDP2, cmd->code,
                                   pd->rx_plain, plaintext_len, &reply);
     if (outcome == OSDP_PD_DISPATCH_DROP) {
         return 0;  /* unrecognised handler error — drop */

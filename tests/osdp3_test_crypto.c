@@ -2,20 +2,20 @@
 // Copyright (C) 2026 Z-bit Systems, LLC
 
 /* The AES backend is chosen at compile time. tests/CMakeLists.txt builds this
- * file twice when osdp_port_sc2_wolfcrypt exists — once over the vendored
- * tiny-AES/tiny-GCM, once with OSDP_SC2_TEST_WOLFCRYPT over ports/wolfcrypt —
- * and links the whole SC2 suite against each, so every SC2 test doubles as a
+ * file twice when osdp_port_osdp3_wolfcrypt exists — once over the vendored
+ * tiny-AES/tiny-GCM, once with OSDP3_TEST_WOLFCRYPT over ports/wolfcrypt —
+ * and links the whole OSDP 3 suite against each, so every OSDP 3 test doubles as a
  * wolfCrypt conformance test. KMAC256 is the port's when wolfSSL has it
  * (5.9.4+ with WOLFSSL_KMAC) and tiny-kmac otherwise, and the RNG stays the
  * deterministic one below: the tests pin RND
- * values, and the port's DRBG has its own test in test_port_sc2_wolfcrypt.c. */
+ * values, and the port's DRBG has its own test in test_port_osdp3_wolfcrypt.c. */
 
-#include "sc2_test_crypto.h"
+#include "osdp3_test_crypto.h"
 
 #include "kmac.h"   /* vendor/tiny-kmac */
 
-#ifdef OSDP_SC2_TEST_WOLFCRYPT
-#include "osdp_sc2_wolfcrypt.h"
+#ifdef OSDP3_TEST_WOLFCRYPT
+#include "osdp3_wolfcrypt.h"
 #else
 #include "aes.h"    /* vendor/tiny-aes/aes.h, AES256 + renamed via tiny_aes256 */
 #include "gcm.h"    /* vendor/tiny-gcm */
@@ -24,7 +24,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-#ifndef OSDP_SC2_TEST_WOLFCRYPT
+#ifndef OSDP3_TEST_WOLFCRYPT
 
 /* ---- AES-256 single block (ECB) ----------------------------------------*/
 
@@ -68,11 +68,11 @@ static osdp_status_t adapter_gcm_decrypt(
     return OSDP_OK;
 }
 
-#endif /* !OSDP_SC2_TEST_WOLFCRYPT */
+#endif /* !OSDP3_TEST_WOLFCRYPT */
 
 /* ---- KMAC256 -----------------------------------------------------------*/
 
-#if !defined(OSDP_SC2_TEST_WOLFCRYPT) || !OSDP_SC2_WOLFCRYPT_HAS_KMAC
+#if !defined(OSDP3_TEST_WOLFCRYPT) || !OSDP3_WOLFCRYPT_HAS_KMAC
 static osdp_status_t adapter_kmac(
     void *user,
     const uint8_t *key,  size_t key_len,
@@ -107,50 +107,50 @@ static osdp_status_t adapter_rand(void *user, uint8_t *out, size_t len)
     return OSDP_OK;
 }
 
-void sc2_test_crypto_seed_prng(uint32_t seed)
+void osdp3_test_crypto_seed_prng(uint32_t seed)
 {
     g_prng_state = seed;
 }
 
-void sc2_test_crypto_set_fixed_rand(const uint8_t *buf, size_t len)
+void osdp3_test_crypto_set_fixed_rand(const uint8_t *buf, size_t len)
 {
     g_fixed_rand     = (len > 0) ? buf : NULL;
     g_fixed_rand_len = (buf != NULL) ? len : 0;
 }
 
-#ifdef OSDP_SC2_TEST_WOLFCRYPT
+#ifdef OSDP3_TEST_WOLFCRYPT
 
 /* Built once on first use: the AES members come from the port's setter, and
  * its callbacks need their context through `user`. adapter_kmac and
  * adapter_rand ignore `user`, so all three coexist. Never freed — it lives as
  * long as the test process. Tests are single-threaded, so the flag is the
  * only guard the lazy init needs. */
-static osdp_sc2_wolfcrypt_t g_wolfcrypt_ctx;
-static osdp_sc2_crypto_t    g_sc2_vtable;
-static bool                 g_sc2_ready;
+static osdp3_wolfcrypt_t g_wolfcrypt_ctx;
+static osdp3_crypto_t    g_osdp3_vtable;
+static bool                 g_osdp3_ready;
 
-const osdp_sc2_crypto_t *sc2_test_crypto(void)
+const osdp3_crypto_t *osdp3_test_crypto(void)
 {
-    if (!g_sc2_ready) {
-        if (osdp_sc2_wolfcrypt_aes256(&g_wolfcrypt_ctx,
-                                      &g_sc2_vtable) != OSDP_OK) {
+    if (!g_osdp3_ready) {
+        if (osdp3_wolfcrypt_aes256(&g_wolfcrypt_ctx,
+                                      &g_osdp3_vtable) != OSDP_OK) {
             return NULL;
         }
-#if !OSDP_SC2_WOLFCRYPT_HAS_KMAC
+#if !OSDP3_WOLFCRYPT_HAS_KMAC
         /* wolfSSL without KMAC (before 5.9.4, or WOLFSSL_KMAC off): the
          * port leaves kmac256 to us. With it, the port's KMAC is what the
-         * suite exercises against the SC2 session-key vectors. */
-        g_sc2_vtable.kmac256    = adapter_kmac;
+         * suite exercises against the OSDP 3 session-key vectors. */
+        g_osdp3_vtable.kmac256    = adapter_kmac;
 #endif
-        g_sc2_vtable.rand_bytes = adapter_rand;
-        g_sc2_ready             = true;
+        g_osdp3_vtable.rand_bytes = adapter_rand;
+        g_osdp3_ready             = true;
     }
-    return &g_sc2_vtable;
+    return &g_osdp3_vtable;
 }
 
 #else
 
-static const osdp_sc2_crypto_t k_sc2_vtable = {
+static const osdp3_crypto_t k_osdp3_vtable = {
     .kmac256            = adapter_kmac,
     .aes256_gcm_encrypt = adapter_gcm_encrypt,
     .aes256_gcm_decrypt = adapter_gcm_decrypt,
@@ -159,9 +159,9 @@ static const osdp_sc2_crypto_t k_sc2_vtable = {
     .user               = NULL,
 };
 
-const osdp_sc2_crypto_t *sc2_test_crypto(void)
+const osdp3_crypto_t *osdp3_test_crypto(void)
 {
-    return &k_sc2_vtable;
+    return &k_osdp3_vtable;
 }
 
-#endif /* OSDP_SC2_TEST_WOLFCRYPT */
+#endif /* OSDP3_TEST_WOLFCRYPT */

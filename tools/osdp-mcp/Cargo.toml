@@ -36,9 +36,9 @@ publish     = false
 # their RNG bytes from `getrandom`.
 [features]
 default           = ["crypto-rustcrypto"]
-# The rustcrypto backend also carries OSDP-SC2 (AES-256-GCM + KMAC256) —
-# aes-gcm and tiny-keccak provide the AEAD and KMAC the SC2 ScCrypto2
-# provider needs. tiny-AES-c has no GCM/KMAC, so SC2 requires this
+# The rustcrypto backend also carries OSDP 3 (AES-256-GCM + KMAC256) —
+# aes-gcm and tiny-keccak provide the AEAD and KMAC the OSDP 3 Osdp3Crypto
+# provider needs. tiny-AES-c has no GCM/KMAC, so OSDP 3 requires this
 # backend.
 crypto-rustcrypto = ["dep:aes", "dep:aes-gcm", "dep:tiny-keccak", "dep:getrandom"]
 crypto-tiny-aes   = ["dep:getrandom"]
@@ -49,7 +49,7 @@ crypto-tiny-aes   = ["dep:getrandom"]
 # Without it the C core keeps the spec's 20 ms inter-character timeout and
 # aborts receives of frames that are arriving normally — a failure that
 # presents as certain baud rates simply not working (57600 was the worst on
-# the SC2 bench). Not a default of the library crate, so it is asked for here.
+# the OSDP 3 bench). Not a default of the library crate, so it is asked for here.
 osdp-embedded = { path = "../../rust/osdp", default-features = false, features = [
     "std",
     "pd",

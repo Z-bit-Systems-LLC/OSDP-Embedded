@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* Phase 0 transport tests for OSDP-SC2 asymmetric device pairing:
+/* Phase 0 transport tests for OSDP 3 asymmetric device pairing:
  * the osdp_PAIR / osdp_PAIRR fragment carrier codec and the multipart
  * reassembly / fragmentation helpers. */
 

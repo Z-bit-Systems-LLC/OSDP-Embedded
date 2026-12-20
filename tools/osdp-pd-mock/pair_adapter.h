@@ -4,7 +4,7 @@
 #ifndef OSDP_PD_MOCK_PAIR_ADAPTER_H
 #define OSDP_PD_MOCK_PAIR_ADAPTER_H
 
-/* Binds SC2 asymmetric pairing for osdp-pd-mock: an OS CSPRNG into the
+/* Binds OSDP 3 asymmetric pairing for osdp-pd-mock: an OS CSPRNG into the
  * PQClean port, and the generated demo credential into a pairing driver.
  *
  * The credential is produced at build time by osdp-pair-provision, so this
@@ -25,7 +25,7 @@ extern "C" {
  * attach it to `pd`.
  *
  * `pair` is caller-owned and large (~14 KB of message buffers); give it
- * static storage. `pd` must already have its SC2 crypto vtable and cUID set,
+ * static storage. `pd` must already have its OSDP 3 crypto vtable and cUID set,
  * since pairing's whole output is the SCBK that channel will use.
  *
  * Returns false if entropy is unavailable — pairing without a CSPRNG would

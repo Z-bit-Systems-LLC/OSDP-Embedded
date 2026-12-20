@@ -12,14 +12,14 @@
 extern "C" {
 #endif
 
-/* osdp_pair — OSDP-SC2 asymmetric device pairing.
+/* osdp_pair — OSDP 3 asymmetric device pairing.
  *
  * Pairing is a cleartext, pre-secure-channel exchange whose only output is
- * the 32-byte SC2 SCBK; after it completes, the existing SCS_21..28
+ * the 32-byte OSDP 3 SCBK; after it completes, the existing SCS_21..28
  * handshake + record layer run unchanged with that key. It mirrors
- * OSDP.Net feature/osdp-sc2 (src/OSDP.Net/Pairing/) byte-for-byte and is a
+ * OSDP.Net feature/osdp3 (src/OSDP.Net/Pairing/) byte-for-byte and is a
  * self-contained, opt-in module (CMake target osdp::pair) — nothing in the
- * baseline codecs or the SC2 record layer depends on it.
+ * baseline codecs or the OSDP 3 record layer depends on it.
  *
  * See docs/pairing-design.md for the full protocol, crypto, and plan. This
  * header grows across the implementation phases; this file currently
@@ -35,7 +35,7 @@ extern "C" {
 /* ---- Provisional wire constants ----------------------------------------
  *
  * The pairing profile is experimental / NOT SIA-assigned; these values
- * mirror OSDP.Net feature/osdp-sc2 exactly and are centralized here so a
+ * mirror OSDP.Net feature/osdp3 exactly and are centralized here so a
  * future spec reassignment is a one-file change. The OSDP command/reply
  * codes themselves live with the rest of the code set (OSDP_CMD_PAIR in
  * osdp_commands.h, OSDP_REPLY_PAIRR in osdp_replies.h). */
@@ -179,7 +179,7 @@ osdp_status_t osdp_c509_verify(const osdp_pair_crypto_t *crypto,
 /* ---- Key schedule -------------------------------------------------------
  *
  * The pairing key schedule turns the ML-KEM shared secret `ss` and the
- * transcript hashes into the three key-confirmation keys and the final SC2
+ * transcript hashes into the three key-confirmation keys and the final OSDP 3
  * SCBK (HKDF-SHA256, RFC 5869):
  *
  *   PRK  = HKDF-Extract(salt = TH2, ikm = ss)
@@ -195,7 +195,7 @@ osdp_status_t osdp_c509_verify(const osdp_pair_crypto_t *crypto,
  * message layer, which owns the byte spans they cover.) */
 
 #define OSDP_PAIR_SS_LEN   OSDP_MLKEM_SS_LEN  /* 32 — ML-KEM shared secret */
-#define OSDP_PAIR_SCBK_LEN OSDP_PAIR_HASH_LEN /* 32 — derived SC2 SCBK     */
+#define OSDP_PAIR_SCBK_LEN OSDP_PAIR_HASH_LEN /* 32 — derived OSDP 3 SCBK     */
 
 /* HKDF info labels and the message-signature domain separators. */
 #define OSDP_PAIR_INFO_CONFIRM2   "osdp-pair confirm2"
@@ -218,7 +218,7 @@ osdp_status_t osdp_pair_derive_confirm_keys(
     const uint8_t             th2[OSDP_PAIR_HASH_LEN],
     osdp_pair_confirm_keys_t *out);
 
-/* Derive the final SC2 SCBK from `ss` and TH4. */
+/* Derive the final OSDP 3 SCBK from `ss` and TH4. */
 osdp_status_t osdp_pair_derive_scbk(
     const osdp_pair_crypto_t *crypto,
     const uint8_t             ss [OSDP_PAIR_SS_LEN],
@@ -354,7 +354,7 @@ osdp_status_t osdp_pair_th4(const osdp_pair_crypto_t *crypto,
  * orchestrate the codecs + crypto above. Pure: no allocation, no I/O; the
  * caller owns the session struct and every message buffer, and drives the
  * exchange step by step. The higher layers (osdp::pd / osdp::acu) wrap these
- * with fragment reassembly, timeouts, and the cleartext->SC2 handoff.
+ * with fragment reassembly, timeouts, and the cleartext->OSDP 3 handoff.
  *
  * Both sides present a full C509 certificate (credential type "cert") and
  * authenticate the peer against a trust anchor: either a CA public key (the

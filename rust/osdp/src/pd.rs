@@ -55,7 +55,9 @@ use core::slice;
 use crate::sys;
 
 use crate::error::{Error, Result};
-use crate::sc::{self, ScCrypto, ScCrypto2, SC2_CUID_LEN, SC2_KEY_LEN, SC_CUID_LEN, SC_KEY_LEN};
+use crate::sc::{
+    self, Osdp3Crypto, ScCrypto, OSDP3_CUID_LEN, OSDP3_KEY_LEN, SC_CUID_LEN, SC_KEY_LEN,
+};
 // Hoisted at the crate root - same trait shape worked for both Pd and
 // Acu, no reason to keep duplicates. Re-exported here so consumers can
 // still write `osdp_embedded::pd::Transport` if they prefer the
@@ -472,9 +474,9 @@ pub struct Pd {
     /// keep the trait-object box alive so the user pointer in that
     /// copy stays valid.
     sc_crypto: Option<Box<sc::ScCryptoBox>>,
-    /// Same arrangement for the SC2 crypto vtable
-    /// (`osdp_pd_t.sc2.crypto`).
-    sc2_crypto: Option<Box<sc::ScCrypto2Box>>,
+    /// Same arrangement for the OSDP 3 crypto vtable
+    /// (`osdp_pd_t.osdp3.crypto`).
+    osdp3_crypto: Option<Box<sc::Osdp3CryptoBox>>,
 }
 
 impl Pd {
@@ -502,7 +504,7 @@ impl Pd {
             acurxsize_handler: None,
             keepactive_handler: None,
             sc_crypto: None,
-            sc2_crypto: None,
+            osdp3_crypto: None,
         }
     }
 
@@ -1077,38 +1079,38 @@ impl Pd {
         unsafe { sys::osdp_pd_sc_established(&*self.inner) }
     }
 
-    // ---- Secure Channel 2 configuration -------------------------------
+    // ---- OSDP 3 configuration -------------------------------
     //
-    // Parallel to the SC1 setters. SC2 is device-key only (no SCBK-D);
-    // the PD accepts SCS_21..28 frames once the SC2 crypto vtable, the
+    // Parallel to the OSDP 2 setters. OSDP 3 is device-key only (no SCBK-D);
+    // the PD accepts SCS_21..28 frames once the OSDP 3 crypto vtable, the
     // 32-byte SCBK, and the cUID are all set.
 
-    /// Bind the SC2 crypto provider (KMAC256 + AES-256-GCM + AES-256
-    /// block + RNG). Replaces any previously-bound SC2 provider.
-    pub fn set_sc2_crypto<C: ScCrypto2>(&mut self, crypto: C) {
-        let boxed: sc::ScCrypto2Box = Box::new(crypto);
-        let (vtable, user) = sc::build_vtable2(boxed);
+    /// Bind the OSDP 3 crypto provider (KMAC256 + AES-256-GCM + AES-256
+    /// block + RNG). Replaces any previously-bound OSDP 3 provider.
+    pub fn set_osdp3_crypto<C: Osdp3Crypto>(&mut self, crypto: C) {
+        let boxed: sc::Osdp3CryptoBox = Box::new(crypto);
+        let (vtable, user) = sc::build_osdp3_vtable(boxed);
         unsafe {
-            sys::osdp_pd_set_sc2_crypto(&mut *self.inner, &vtable);
+            sys::osdp_pd_set_osdp3_crypto(&mut *self.inner, &vtable);
         }
-        self.sc2_crypto = Some(unsafe { Box::from_raw(user as *mut sc::ScCrypto2Box) });
+        self.osdp3_crypto = Some(unsafe { Box::from_raw(user as *mut sc::Osdp3CryptoBox) });
     }
 
-    /// Set the per-PD 32-byte AES-256 SC2 base key (SCBK).
-    pub fn set_sc2_scbk(&mut self, scbk: &[u8; SC2_KEY_LEN]) {
-        unsafe { sys::osdp_pd_set_sc2_scbk(&mut *self.inner, scbk.as_ptr()) };
+    /// Set the per-PD 32-byte AES-256 OSDP 3 base key (SCBK).
+    pub fn set_osdp3_scbk(&mut self, scbk: &[u8; OSDP3_KEY_LEN]) {
+        unsafe { sys::osdp_pd_set_osdp3_scbk(&mut *self.inner, scbk.as_ptr()) };
     }
 
-    /// Set the SC2 cUID — the PD's 8-byte client UID (part of every
-    /// SC2 message nonce).
-    pub fn set_sc2_cuid(&mut self, cuid: &[u8; SC2_CUID_LEN]) {
-        unsafe { sys::osdp_pd_set_sc2_cuid(&mut *self.inner, cuid.as_ptr()) };
+    /// Set the OSDP 3 cUID — the PD's 8-byte client UID (part of every
+    /// OSDP 3 message nonce).
+    pub fn set_osdp3_cuid(&mut self, cuid: &[u8; OSDP3_CUID_LEN]) {
+        unsafe { sys::osdp_pd_set_osdp3_cuid(&mut *self.inner, cuid.as_ptr()) };
     }
 
     /// True iff the SCS_21..24 handshake completed and the PD is ready
     /// to handle SCS_25..28 operational traffic.
-    pub fn sc2_established(&self) -> bool {
-        unsafe { sys::osdp_pd_sc2_established(&*self.inner) }
+    pub fn osdp3_established(&self) -> bool {
+        unsafe { sys::osdp_pd_osdp3_established(&*self.inner) }
     }
 
     /// Which Secure Channel key the **current session** is running under,

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* OSDP-SC2 frame wrap/unwrap known-answer + round-trip tests.
+/* OSDP 3 frame wrap/unwrap known-answer + round-trip tests.
  *
  * The wrap KATs reproduce the two full operational frames from the
- * OSDP-SC2 annex sample session (an encrypted POLL at counter 0 and the
+ * OSDP 3 annex sample session (an encrypted POLL at counter 0 and the
  * encrypted ACK reply at counter 1), byte-for-byte including the GCM
  * tag and CRC. Passing them pins the AES-256-GCM path, the AAD (7-byte
  * header incl. security block), the nonce derivation, and the shared
@@ -12,8 +12,8 @@
 
 #include "osdp/osdp_crc.h"
 #include "osdp/osdp_frame.h"
-#include "osdp/osdp_sc2.h"
-#include "sc2_test_crypto.h"
+#include "osdp/osdp3.h"
+#include "osdp3_test_crypto.h"
 #include "unity.h"
 
 #include <string.h>
@@ -21,16 +21,16 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-static const uint8_t kCUID[OSDP_SC2_CUID_LEN] = {
+static const uint8_t kCUID[OSDP3_CUID_LEN] = {
     0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
 };
-static const uint8_t kSEnc[OSDP_SC2_KEY_LEN] = {
+static const uint8_t kSEnc[OSDP3_KEY_LEN] = {
     0x11, 0x50, 0x9C, 0x6D, 0x52, 0x76, 0x21, 0x68,
     0x11, 0xB0, 0x5A, 0xC7, 0x50, 0x1F, 0x6E, 0x82,
     0x0F, 0x34, 0x74, 0x5D, 0xFD, 0x17, 0xB0, 0x45,
     0x79, 0x8F, 0xB5, 0x2E, 0xA4, 0x63, 0x47, 0x8F,
 };
-static const uint8_t kSNonce[OSDP_SC2_KEY_LEN] = {
+static const uint8_t kSNonce[OSDP3_KEY_LEN] = {
     0x59, 0x0D, 0xFE, 0x02, 0xA5, 0x47, 0x9B, 0xE0,
     0x92, 0x61, 0xA5, 0xF4, 0x2D, 0xC9, 0x7A, 0x18,
     0x97, 0x37, 0x7E, 0x2B, 0x0D, 0xEC, 0x09, 0x1F,
@@ -54,12 +54,12 @@ static const uint8_t kAckFrame[] = {
 #define OSDP_CMD_POLL  0x60u
 #define OSDP_REPLY_ACK 0x40u
 
-static void session_init(osdp_sc2_session_t *s)
+static void session_init(osdp3_session_t *s)
 {
-    osdp_sc2_session_init(s);
-    (void)memcpy(s->keys.s_enc,   kSEnc,   OSDP_SC2_KEY_LEN);
-    (void)memcpy(s->keys.s_nonce, kSNonce, OSDP_SC2_KEY_LEN);
-    (void)memcpy(s->cuid,         kCUID,   OSDP_SC2_CUID_LEN);
+    osdp3_session_init(s);
+    (void)memcpy(s->keys.s_enc,   kSEnc,   OSDP3_KEY_LEN);
+    (void)memcpy(s->keys.s_nonce, kSNonce, OSDP3_KEY_LEN);
+    (void)memcpy(s->cuid,         kCUID,   OSDP3_CUID_LEN);
     s->counter     = 0;
     s->established = true;
 }
@@ -68,8 +68,8 @@ static void session_init(osdp_sc2_session_t *s)
 
 static void test_wrap_poll_matches_annex_frame(void)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t s;
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t s;
     session_init(&s);
 
     osdp_frame_t tmpl = {0};
@@ -85,7 +85,7 @@ static void test_wrap_poll_matches_annex_frame(void)
     uint8_t out[64];
     size_t  n = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_wrap_frame(c, &s, &tmpl, out, sizeof(out), &n));
+        osdp3_wrap_frame(c, &s, &tmpl, out, sizeof(out), &n));
 
     /* out includes the leading 0xFF marking byte; the frame follows. */
     TEST_ASSERT_EQUAL_size_t(OSDP_FRAME_MARK_LEN + sizeof(kPollFrame), n);
@@ -97,8 +97,8 @@ static void test_wrap_poll_matches_annex_frame(void)
 
 static void test_wrap_ack_matches_annex_frame(void)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t s;
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t s;
     session_init(&s);
     s.counter = 1;                     /* the ACK is sent at counter 1 */
 
@@ -116,7 +116,7 @@ static void test_wrap_ack_matches_annex_frame(void)
     uint8_t out[64];
     size_t  n = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_wrap_frame(c, &s, &tmpl, out, sizeof(out), &n));
+        osdp3_wrap_frame(c, &s, &tmpl, out, sizeof(out), &n));
     TEST_ASSERT_EQUAL_HEX8_ARRAY(kAckFrame, &out[OSDP_FRAME_MARK_LEN],
                                  sizeof(kAckFrame));
     TEST_ASSERT_EQUAL_UINT32(2u, s.counter);
@@ -126,8 +126,8 @@ static void test_wrap_ack_matches_annex_frame(void)
 
 static void test_unwrap_poll_recovers_code(void)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t s;
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t s;
     session_init(&s);
 
     osdp_frame_t f;
@@ -137,7 +137,7 @@ static void test_unwrap_poll_recovers_code(void)
     uint8_t code = 0, data[32];
     size_t  data_len = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_unwrap_frame(c, &s, &f, &code, data, sizeof(data), &data_len));
+        osdp3_unwrap_frame(c, &s, &f, &code, data, sizeof(data), &data_len));
     TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_POLL, code);
     TEST_ASSERT_EQUAL_size_t(0, data_len);
     TEST_ASSERT_EQUAL_UINT32(1u, s.counter);
@@ -145,8 +145,8 @@ static void test_unwrap_poll_recovers_code(void)
 
 static void test_unwrap_ack_recovers_code(void)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t s;
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t s;
     session_init(&s);
     s.counter = 1;
 
@@ -157,7 +157,7 @@ static void test_unwrap_ack_recovers_code(void)
     uint8_t code = 0, data[32];
     size_t  data_len = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_unwrap_frame(c, &s, &f, &code, data, sizeof(data), &data_len));
+        osdp3_unwrap_frame(c, &s, &f, &code, data, sizeof(data), &data_len));
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
     TEST_ASSERT_EQUAL_size_t(0, data_len);
     TEST_ASSERT_EQUAL_UINT32(2u, s.counter);
@@ -165,8 +165,8 @@ static void test_unwrap_ack_recovers_code(void)
 
 static void test_unwrap_rejects_tampered_tag(void)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t s;
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t s;
     session_init(&s);
 
     uint8_t tampered[sizeof(kPollFrame)];
@@ -186,15 +186,15 @@ static void test_unwrap_rejects_tampered_tag(void)
     uint8_t code = 0, data[32];
     size_t  data_len = 0;
     TEST_ASSERT_EQUAL(OSDP_ERR_BAD_CRC,
-        osdp_sc2_unwrap_frame(c, &s, &f, &code, data, sizeof(data), &data_len));
+        osdp3_unwrap_frame(c, &s, &f, &code, data, sizeof(data), &data_len));
 }
 
 /* ---- Round-trip (with real data payloads, both SCB variants) -----------*/
 
 static void roundtrip(uint8_t scb_type, const uint8_t *payload, size_t plen)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t tx, rx;
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t tx, rx;
     session_init(&tx);
     session_init(&rx);
 
@@ -211,7 +211,7 @@ static void roundtrip(uint8_t scb_type, const uint8_t *payload, size_t plen)
     uint8_t wire[128];
     size_t  n = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_wrap_frame(c, &tx, &tmpl, wire, sizeof(wire), &n));
+        osdp3_wrap_frame(c, &tx, &tmpl, wire, sizeof(wire), &n));
 
     osdp_frame_t f;
     TEST_ASSERT_EQUAL(OSDP_OK,
@@ -221,7 +221,7 @@ static void roundtrip(uint8_t scb_type, const uint8_t *payload, size_t plen)
     uint8_t code = 0, got[64];
     size_t  got_len = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_unwrap_frame(c, &rx, &f, &code, got, sizeof(got), &got_len));
+        osdp3_unwrap_frame(c, &rx, &f, &code, got, sizeof(got), &got_len));
     TEST_ASSERT_EQUAL_HEX8(0x6A, code);
     TEST_ASSERT_EQUAL_size_t(plen, got_len);
     if (plen) {
@@ -245,9 +245,9 @@ static void test_roundtrip_authonly_with_data(void)
 
 static void test_wrap_rejects_unestablished_session(void)
 {
-    const osdp_sc2_crypto_t *c = sc2_test_crypto();
-    osdp_sc2_session_t s;
-    osdp_sc2_session_init(&s);   /* not established */
+    const osdp3_crypto_t *c = osdp3_test_crypto();
+    osdp3_session_t s;
+    osdp3_session_init(&s);   /* not established */
 
     osdp_frame_t tmpl = {0};
     tmpl.address    = 0;
@@ -259,17 +259,17 @@ static void test_wrap_rejects_unestablished_session(void)
 
     uint8_t out[64]; size_t n = 0;
     TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
-        osdp_sc2_wrap_frame(c, &s, &tmpl, out, sizeof(out), &n));
+        osdp3_wrap_frame(c, &s, &tmpl, out, sizeof(out), &n));
 }
 
 /* ---- Sizing ---------------------------------------------------------------
  *
  * Same contract as osdp_sc_max_payload, checked the same way: ask the helper,
- * then confirm against what osdp_sc2_wrap_frame really accepts. SC2 has no
+ * then confirm against what osdp3_wrap_frame really accepts. OSDP 3 has no
  * ciphertext expansion (GCM is a stream cipher), so the interesting part is
  * the asymmetry — a RECEIVE buffer needs one byte more than the payload,
  * because GCM recovers code||data as a single unit. */
-static void test_sc2_max_payload_is_exactly_what_wrap_accepts(void)
+static void test_osdp3_max_payload_is_exactly_what_wrap_accepts(void)
 {
     static uint8_t body[512];
     (void)memset(body, 0x3C, sizeof(body));
@@ -286,7 +286,7 @@ static void test_sc2_max_payload_is_exactly_what_wrap_accepts(void)
         tmpl.code        = OSDP_CMD_POLL;
 
         size_t max = 0;
-        TEST_ASSERT_EQUAL(OSDP_OK, osdp_sc2_max_payload(&tmpl, caps[c], &max));
+        TEST_ASSERT_EQUAL(OSDP_OK, osdp3_max_payload(&tmpl, caps[c], &max));
         TEST_ASSERT_LESS_THAN_size_t(sizeof(body), max);
         if (max == 0) {
             continue;
@@ -295,20 +295,20 @@ static void test_sc2_max_payload_is_exactly_what_wrap_accepts(void)
         uint8_t out[512];
         size_t  out_len = 0;
 
-        osdp_sc2_session_t s_max;
+        osdp3_session_t s_max;
         session_init(&s_max);
         tmpl.payload     = body;
         tmpl.payload_len = max;
         TEST_ASSERT_EQUAL(OSDP_OK,
-            osdp_sc2_wrap_frame(sc2_test_crypto(), &s_max, &tmpl,
+            osdp3_wrap_frame(osdp3_test_crypto(), &s_max, &tmpl,
                                 out, caps[c], &out_len));
         TEST_ASSERT_LESS_OR_EQUAL_size_t(caps[c], out_len);
 
-        osdp_sc2_session_t s_over;
+        osdp3_session_t s_over;
         session_init(&s_over);
         tmpl.payload_len = max + 1U;
         TEST_ASSERT_EQUAL(OSDP_ERR_BUFFER_TOO_SMALL,
-            osdp_sc2_wrap_frame(sc2_test_crypto(), &s_over, &tmpl,
+            osdp3_wrap_frame(osdp3_test_crypto(), &s_over, &tmpl,
                                 out, caps[c], &out_len));
     }
 }
@@ -317,14 +317,14 @@ static void test_sc2_max_payload_is_exactly_what_wrap_accepts(void)
  * a buffer of exactly payload_len is one byte short. Getting this wrong is
  * an unwrap that fails only on the largest messages — the worst kind of
  * intermittent — so it is worth an explicit test rather than a comment. */
-static void test_sc2_unwrap_needs_one_byte_more_than_the_payload(void)
+static void test_osdp3_unwrap_needs_one_byte_more_than_the_payload(void)
 {
     static const uint8_t body[24] = {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
         12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
     };
 
-    osdp_sc2_session_t tx, rx;
+    osdp3_session_t tx, rx;
     session_init(&tx);
     session_init(&rx);
 
@@ -341,7 +341,7 @@ static void test_sc2_unwrap_needs_one_byte_more_than_the_payload(void)
     uint8_t wire[128];
     size_t  n = 0;
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_wrap_frame(sc2_test_crypto(), &tx, &tmpl, wire, sizeof(wire), &n));
+        osdp3_wrap_frame(osdp3_test_crypto(), &tx, &tmpl, wire, sizeof(wire), &n));
 
     osdp_frame_t f;
     TEST_ASSERT_EQUAL(OSDP_OK,
@@ -352,14 +352,14 @@ static void test_sc2_unwrap_needs_one_byte_more_than_the_payload(void)
     size_t  got_len = 0;
 
     /* Exactly payload_len is NOT enough — one byte belongs to the code. */
-    osdp_sc2_session_t rx_tight = rx;
+    osdp3_session_t rx_tight = rx;
     TEST_ASSERT_EQUAL(OSDP_ERR_BUFFER_TOO_SMALL,
-        osdp_sc2_unwrap_frame(sc2_test_crypto(), &rx_tight, &f, &code,
+        osdp3_unwrap_frame(osdp3_test_crypto(), &rx_tight, &f, &code,
                               got, sizeof(body), &got_len));
 
     /* payload_len + 1 succeeds and yields the data, code stripped. */
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_sc2_unwrap_frame(sc2_test_crypto(), &rx, &f, &code,
+        osdp3_unwrap_frame(osdp3_test_crypto(), &rx, &f, &code,
                               got, sizeof(body) + 1U, &got_len));
     TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_POLL, code);
     TEST_ASSERT_EQUAL_size_t(sizeof(body), got_len);
@@ -369,8 +369,8 @@ static void test_sc2_unwrap_needs_one_byte_more_than_the_payload(void)
 int main(void)
 {
     UNITY_BEGIN();
-    RUN_TEST(test_sc2_max_payload_is_exactly_what_wrap_accepts);
-    RUN_TEST(test_sc2_unwrap_needs_one_byte_more_than_the_payload);
+    RUN_TEST(test_osdp3_max_payload_is_exactly_what_wrap_accepts);
+    RUN_TEST(test_osdp3_unwrap_needs_one_byte_more_than_the_payload);
     RUN_TEST(test_wrap_poll_matches_annex_frame);
     RUN_TEST(test_wrap_ack_matches_annex_frame);
     RUN_TEST(test_unwrap_poll_recovers_code);

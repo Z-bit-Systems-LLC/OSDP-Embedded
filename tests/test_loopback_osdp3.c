@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* PD ↔ ACU in-process integration test, with Secure Channel 2.
+/* PD ↔ ACU in-process integration test, with OSDP 3.
  *
- * The SC2 sibling of test_loopback_sc.c: it wires a real osdp::pd and a
- * real osdp::acu through a shared in-memory wire, both SC2-configured,
+ * The OSDP 3 sibling of test_loopback_sc.c: it wires a real osdp::pd and a
+ * real osdp::acu through a shared in-memory wire, both OSDP 3-configured,
  * and drives the SCS_21..24 handshake plus operational SCS_25..28
  * traffic in both directions. The PD half is already validated live
- * against OSDP.Net's SC2 ACU; this test uses it to exercise our ACU's
- * SC2 logic end-to-end and prove the two agree on cryptogram inputs,
+ * against OSDP.Net's OSDP 3 ACU; this test uses it to exercise our ACU's
+ * OSDP 3 logic end-to-end and prove the two agree on cryptogram inputs,
  * KMAC key derivation, GCM framing, and the shared message counter.
  *
  * Asserts:
  *   - the four-frame handshake (CHLNG / CCRYPT / SCRYPT / RMAC_I)
- *     completes with both peers reporting SC2 "established",
+ *     completes with both peers reporting OSDP 3 "established",
  *   - POLL → ACK and ID → PDID round-trip under SCS_27/28,
  *   - an 8-command mix advances the shared counter without drift,
  *   - tampering with a GCM tag byte in flight tears the ACU's session
@@ -26,16 +26,16 @@
 #include "osdp/osdp_frame.h"
 #include "osdp/osdp_pd.h"
 #include "osdp/osdp_replies.h"
-#include "osdp/osdp_sc2.h"
-#include "sc2_test_crypto.h"
+#include "osdp/osdp3.h"
+#include "osdp3_test_crypto.h"
 #include "unity.h"
 
 #include <string.h>
 
 void setUp(void)
 {
-    sc2_test_crypto_seed_prng(0xCAFEBABEu);
-    sc2_test_crypto_set_fixed_rand(NULL, 0);
+    osdp3_test_crypto_seed_prng(0xCAFEBABEu);
+    osdp3_test_crypto_set_fixed_rand(NULL, 0);
 }
 void tearDown(void) {}
 
@@ -171,13 +171,13 @@ static void on_sc_event(void *user, const osdp_acu_sc_event_t *e)
 
 #define PD_ADDRESS 0x10U
 
-static const uint8_t kSCBK[OSDP_SC2_KEY_LEN] = {
+static const uint8_t kSCBK[OSDP3_KEY_LEN] = {
     0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
     0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
     0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
     0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F,
 };
-static const uint8_t kCUID[OSDP_SC2_CUID_LEN] = {
+static const uint8_t kCUID[OSDP3_CUID_LEN] = {
     0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
 };
 
@@ -206,19 +206,19 @@ static void rig_init(rig_t *r)
     osdp_pd_init(&r->pd, PD_ADDRESS);
     osdp_pd_set_transport(&r->pd, &pd_t);
     osdp_pd_set_command_handler(&r->pd, pd_app_handler, NULL);
-    osdp_pd_set_sc2_crypto(&r->pd, sc2_test_crypto());
-    osdp_pd_set_sc2_scbk  (&r->pd, kSCBK);
-    osdp_pd_set_sc2_cuid  (&r->pd, kCUID);
+    osdp_pd_set_osdp3_crypto(&r->pd, osdp3_test_crypto());
+    osdp_pd_set_osdp3_scbk  (&r->pd, kSCBK);
+    osdp_pd_set_osdp3_cuid  (&r->pd, kCUID);
 
     osdp_acu_init(&r->acu, r->acu_slots,
                   sizeof(r->acu_slots) / sizeof(r->acu_slots[0]));
     osdp_acu_set_transport       (&r->acu, &acu_t);
     osdp_acu_set_reply_handler   (&r->acu, on_reply,    &r->reply);
     osdp_acu_set_sc_event_handler(&r->acu, on_sc_event, &r->sc_event);
-    osdp_acu_set_sc2_crypto      (&r->acu, sc2_test_crypto());
+    osdp_acu_set_osdp3_crypto      (&r->acu, osdp3_test_crypto());
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_acu_register_pd(&r->acu, 0, PD_ADDRESS));
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_acu_set_pd_sc2_scbk(&r->acu, PD_ADDRESS, kSCBK));
+        osdp_acu_set_pd_osdp3_scbk(&r->acu, PD_ADDRESS, kSCBK));
 }
 
 static void cycle(rig_t *r, int times)
@@ -232,11 +232,11 @@ static void cycle(rig_t *r, int times)
 static void run_handshake(rig_t *r)
 {
     TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_acu_start_sc2_handshake(&r->acu, PD_ADDRESS));
+        osdp_acu_start_osdp3_handshake(&r->acu, PD_ADDRESS));
     cycle(r, 8);
 
-    TEST_ASSERT_TRUE(osdp_pd_sc2_established(&r->pd));
-    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc2_established(&r->acu, PD_ADDRESS));
+    TEST_ASSERT_TRUE(osdp_pd_osdp3_established(&r->pd));
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_osdp3_established(&r->acu, PD_ADDRESS));
     TEST_ASSERT_EQUAL(1U, r->sc_event.call_count);
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_ESTABLISHED, r->sc_event.last.kind);
     TEST_ASSERT_EQUAL_HEX8(PD_ADDRESS, r->sc_event.last.pd_address);
@@ -252,7 +252,7 @@ static void test_handshake_completes_in_loopback(void)
     run_handshake(&r);
 }
 
-static void test_poll_round_trip_under_sc2(void)
+static void test_poll_round_trip_under_osdp3(void)
 {
     rig_t r;
     rig_init(&r);
@@ -267,11 +267,11 @@ static void test_poll_round_trip_under_sc2(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_POLL,  r.reply.last.cmd_code);
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, r.reply.last.reply_code);
     TEST_ASSERT_EQUAL_size_t(0, r.reply.last_payload_len);
-    TEST_ASSERT_TRUE(osdp_pd_sc2_established(&r.pd));
-    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc2_established(&r.acu, PD_ADDRESS));
+    TEST_ASSERT_TRUE(osdp_pd_osdp3_established(&r.pd));
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
 }
 
-static void test_id_round_trip_under_sc2(void)
+static void test_id_round_trip_under_osdp3(void)
 {
     rig_t r;
     rig_init(&r);
@@ -315,12 +315,12 @@ static void test_mixed_sequence_advances_counter(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDCAP, r.reply.last.reply_code);
     TEST_ASSERT_EQUAL_MEMORY(kSamplePdcap, r.reply.last_payload,
                              sizeof(kSamplePdcap));
-    TEST_ASSERT_TRUE(osdp_pd_sc2_established(&r.pd));
-    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc2_established(&r.acu, PD_ADDRESS));
+    TEST_ASSERT_TRUE(osdp_pd_osdp3_established(&r.pd));
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
     /* Both peers advanced their shared counter identically: handshake
      * left it at 0, then 8 command+reply pairs = 16 increments each. */
-    TEST_ASSERT_EQUAL_UINT32(r.pd.sc2.session.counter,
-                             r.acu_slots[0].sc2_session.counter);
+    TEST_ASSERT_EQUAL_UINT32(r.pd.osdp3.session.counter,
+                             r.acu_slots[0].osdp3_session.counter);
 }
 
 static void test_corrupted_tag_in_flight_terminates_acu_session(void)
@@ -339,10 +339,10 @@ static void test_corrupted_tag_in_flight_terminates_acu_session(void)
 
     const size_t reply_start = r.wire.p2a_off;
     const size_t reply_end   = r.wire.p2a_len;
-    TEST_ASSERT_GREATER_THAN_size_t(reply_start + OSDP_FRAME_MAC_LEN_SC2 + 2,
+    TEST_ASSERT_GREATER_THAN_size_t(reply_start + OSDP_FRAME_MAC_LEN_OSDP3 + 2,
                                     reply_end);
     const size_t crc_off = reply_end - 2;
-    const size_t tag_off = crc_off - OSDP_FRAME_MAC_LEN_SC2;
+    const size_t tag_off = crc_off - OSDP_FRAME_MAC_LEN_OSDP3;
     r.wire.p2a[tag_off] ^= 0x10U;   /* flip a GCM tag byte */
     const uint16_t crc = osdp_crc16(
         &r.wire.p2a[reply_start + OSDP_FRAME_MARK_LEN],
@@ -355,7 +355,7 @@ static void test_corrupted_tag_in_flight_terminates_acu_session(void)
     TEST_ASSERT_EQUAL(0U, r.reply.call_count);
     TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
-    TEST_ASSERT_FALSE(osdp_acu_is_pd_sc2_established(&r.acu, PD_ADDRESS));
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
 }
 
 static void test_offline_during_established_session_lost(void)
@@ -372,7 +372,7 @@ static void test_offline_during_established_session_lost(void)
     osdp_acu_tick(&r.acu);
 
     TEST_ASSERT_FALSE(osdp_acu_is_pd_online(&r.acu, PD_ADDRESS));
-    TEST_ASSERT_FALSE(osdp_acu_is_pd_sc2_established(&r.acu, PD_ADDRESS));
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
     TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
 }
@@ -381,8 +381,8 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_handshake_completes_in_loopback);
-    RUN_TEST(test_poll_round_trip_under_sc2);
-    RUN_TEST(test_id_round_trip_under_sc2);
+    RUN_TEST(test_poll_round_trip_under_osdp3);
+    RUN_TEST(test_id_round_trip_under_osdp3);
     RUN_TEST(test_mixed_sequence_advances_counter);
     RUN_TEST(test_corrupted_tag_in_flight_terminates_acu_session);
     RUN_TEST(test_offline_during_established_session_lost);

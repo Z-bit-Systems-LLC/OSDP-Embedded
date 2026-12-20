@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Z-bit Systems, LLC
 
-/* Phase 1 crypto KATs for OSDP-SC2 pairing, over the PQClean-backed test
+/* Phase 1 crypto KATs for OSDP 3 pairing, over the PQClean-backed test
  * HAL: SHA-256 / HKDF standard vectors, C509 thumbprint + signature verify,
  * KEM round trip, and fixed-seed ML-KEM/ML-DSA public-key cross-checks
  * against the OSDP.Net reference constants. */

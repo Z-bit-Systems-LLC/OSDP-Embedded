@@ -40,18 +40,18 @@ add_executable(test_pair_transport test_pair_transport.c)
 target_link_libraries(test_pair_transport PRIVATE osdp_core osdp_pair unity)
 add_test(NAME test_pair_transport COMMAND test_pair_transport)
 
-# SC2 asymmetric pairing — Phase 1 canonical-CBOR codec. No crypto.
+# OSDP 3 asymmetric pairing — Phase 1 canonical-CBOR codec. No crypto.
 add_executable(test_pair_cbor test_pair_cbor.c)
 target_link_libraries(test_pair_cbor PRIVATE osdp_pair unity)
 add_test(NAME test_pair_cbor COMMAND test_pair_cbor)
 
-# SC2 asymmetric pairing — Phase 1 C509 cert encode/decode (structure only,
+# OSDP 3 asymmetric pairing — Phase 1 C509 cert encode/decode (structure only,
 # no crypto). Thumbprint/verify KATs land with the crypto backend.
 add_executable(test_pair_cert test_pair_cert.c)
 target_link_libraries(test_pair_cert PRIVATE osdp_pair unity)
 add_test(NAME test_pair_cert COMMAND test_pair_cert)
 
-# SC2 asymmetric pairing — Phase 3 message codecs (Msg1/2/3/Result CBOR
+# OSDP 3 asymmetric pairing — Phase 3 message codecs (Msg1/2/3/Result CBOR
 # encode/parse). No crypto.
 add_executable(test_pair_messages test_pair_messages.c)
 target_link_libraries(test_pair_messages PRIVATE osdp_pair unity)
@@ -80,19 +80,19 @@ target_link_libraries(test_pair_pqclean_rng PRIVATE
     osdp_port_pair_pqclean unity)
 add_test(NAME test_pair_pqclean_rng COMMAND test_pair_pqclean_rng)
 
-# SC2 asymmetric pairing — Phase 1 crypto KATs (thumbprint, cert verify,
+# OSDP 3 asymmetric pairing — Phase 1 crypto KATs (thumbprint, cert verify,
 # SHA-256/HKDF vectors, ML-KEM/ML-DSA fixed-seed pubkey cross-checks).
 add_executable(test_pair_crypto test_pair_crypto.c)
 target_link_libraries(test_pair_crypto PRIVATE pair_test_crypto unity)
 add_test(NAME test_pair_crypto COMMAND test_pair_crypto)
 
-# SC2 asymmetric pairing — Phase 4/5 pure session loopback (both real
+# OSDP 3 asymmetric pairing — Phase 4/5 pure session loopback (both real
 # handshake state machines derive an identical SCBK), over PQClean.
 add_executable(test_pair_session test_pair_session.c)
 target_link_libraries(test_pair_session PRIVATE pair_test_crypto unity)
 add_test(NAME test_pair_session COMMAND test_pair_session)
 
-# SC2 asymmetric pairing — PD driver integration: a real osdp_pd + pairing
+# OSDP 3 asymmetric pairing — PD driver integration: a real osdp_pd + pairing
 # driver on an in-memory wire, ACU simulated with the pure session.
 add_executable(test_pd_pair test_pd_pair.c)
 target_link_libraries(test_pd_pair PRIVATE
@@ -232,74 +232,74 @@ if(TARGET osdp_port_sc_wolfcrypt)
     add_test(NAME test_port_wolfcrypt COMMAND test_port_wolfcrypt)
 endif()
 
-# ---- Secure Channel 2 tests ------------------------------------------------
-# SC2 needs AES-256 + AES-256-GCM + KMAC256, none of which the AES-128
+# ---- OSDP 3 tests ------------------------------------------------
+# OSDP 3 needs AES-256 + AES-256-GCM + KMAC256, none of which the AES-128
 # tiny_aes lib provides. The crypto backends live under the shared
 # vendor/ tree (tiny_gcm = AES-256-GCM over tiny_aes256; tiny_kmac =
-# Keccak/KMAC256) so tests and the SC2 interop tools use identical code.
-# sc2_test_crypto wires them into an osdp_sc2_crypto_t. The AES256 symbol
+# Keccak/KMAC256) so tests and the OSDP 3 interop tools use identical code.
+# osdp3_test_crypto wires them into an osdp3_crypto_t. The AES256 symbol
 # renames on tiny_aes256 let a binary link both AES-128 and AES-256 builds.
 #
-# As with SC1: when osdp_port_sc2_wolfcrypt exists the adapter is built a
+# As with OSDP 2: when osdp_port_osdp3_wolfcrypt exists the adapter is built a
 # second time with its AES-256 / GCM over wolfCrypt — and KMAC too when the
-# wolfSSL has it (5.9.4+, WOLFSSL_KMAC), else tiny-kmac — and the SC2 suite
+# wolfSSL has it (5.9.4+, WOLFSSL_KMAC), else tiny-kmac — and the OSDP 3 suite
 # is registered again with a _wolfcrypt suffix.
-add_library(sc2_test_crypto STATIC
-    sc2_test_crypto.c
+add_library(osdp3_test_crypto STATIC
+    osdp3_test_crypto.c
 )
-target_include_directories(sc2_test_crypto
+target_include_directories(osdp3_test_crypto
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 )
-target_link_libraries(sc2_test_crypto PUBLIC osdp_core tiny_gcm tiny_kmac)
+target_link_libraries(osdp3_test_crypto PUBLIC osdp_core tiny_gcm tiny_kmac)
 
-# osdp_add_sc2_suite(<suffix> <adapter>) — one CTest entry per SC2 test,
+# osdp_add_osdp3_suite(<suffix> <adapter>) — one CTest entry per OSDP 3 test,
 # named <test><suffix>, each linked against <adapter>.
-function(osdp_add_sc2_suite suffix adapter)
-    foreach(_t test_sc2_primitives test_sc2_wrap)
+function(osdp_add_osdp3_suite suffix adapter)
+    foreach(_t test_osdp3_primitives test_osdp3_wrap)
         add_executable(${_t}${suffix} ${_t}.c)
         target_link_libraries(${_t}${suffix} PRIVATE
             osdp_core ${adapter} unity)
         add_test(NAME ${_t}${suffix} COMMAND ${_t}${suffix})
     endforeach()
 
-    # PD-side SC2 handshake + operational test needs osdp_pd and the SC2
+    # PD-side OSDP 3 handshake + operational test needs osdp_pd and the OSDP 3
     # crypto backend.
-    add_executable(test_pd_sc2${suffix} test_pd_sc2.c)
-    target_link_libraries(test_pd_sc2${suffix} PRIVATE
+    add_executable(test_pd_osdp3${suffix} test_pd_osdp3.c)
+    target_link_libraries(test_pd_osdp3${suffix} PRIVATE
         osdp_core osdp_messages osdp_pd ${adapter} unity)
-    add_test(NAME test_pd_sc2${suffix} COMMAND test_pd_sc2${suffix})
+    add_test(NAME test_pd_osdp3${suffix} COMMAND test_pd_osdp3${suffix})
 
-    # PD↔ACU SC2 loopback: both real state machines through a shared wire,
+    # PD↔ACU OSDP 3 loopback: both real state machines through a shared wire,
     # full handshake + operational SCS_25..28 + session-loss.
-    add_executable(test_loopback_sc2${suffix} test_loopback_sc2.c)
-    target_link_libraries(test_loopback_sc2${suffix} PRIVATE
+    add_executable(test_loopback_osdp3${suffix} test_loopback_osdp3.c)
+    target_link_libraries(test_loopback_osdp3${suffix} PRIVATE
         osdp_core osdp_messages osdp_pd osdp_acu ${adapter} unity)
-    add_test(NAME test_loopback_sc2${suffix}
-             COMMAND test_loopback_sc2${suffix})
+    add_test(NAME test_loopback_osdp3${suffix}
+             COMMAND test_loopback_osdp3${suffix})
 endfunction()
 
-osdp_add_sc2_suite("" sc2_test_crypto)
+osdp_add_osdp3_suite("" osdp3_test_crypto)
 
-if(TARGET osdp_port_sc2_wolfcrypt)
-    add_library(sc2_test_crypto_wolfcrypt STATIC
-        sc2_test_crypto.c
+if(TARGET osdp_port_osdp3_wolfcrypt)
+    add_library(osdp3_test_crypto_wolfcrypt STATIC
+        osdp3_test_crypto.c
     )
-    target_include_directories(sc2_test_crypto_wolfcrypt
+    target_include_directories(osdp3_test_crypto_wolfcrypt
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     )
-    target_compile_definitions(sc2_test_crypto_wolfcrypt
-        PRIVATE OSDP_SC2_TEST_WOLFCRYPT)
-    target_link_libraries(sc2_test_crypto_wolfcrypt
-        PUBLIC osdp_core osdp_port_sc2_wolfcrypt tiny_kmac)
-    osdp_add_sc2_suite("_wolfcrypt" sc2_test_crypto_wolfcrypt)
+    target_compile_definitions(osdp3_test_crypto_wolfcrypt
+        PRIVATE OSDP3_TEST_WOLFCRYPT)
+    target_link_libraries(osdp3_test_crypto_wolfcrypt
+        PUBLIC osdp_core osdp_port_osdp3_wolfcrypt tiny_kmac)
+    osdp_add_osdp3_suite("_wolfcrypt" osdp3_test_crypto_wolfcrypt)
 
     # The port's own contract: FIPS-197 and GCM vectors, the wipe on a bad
     # tag, in-place operation, setter composition, and the opt-in DRBG; with
     # wolfSSL KMAC, the SP 800-185 sample and a cross-check against tiny-kmac.
-    add_executable(test_port_sc2_wolfcrypt test_port_sc2_wolfcrypt.c)
-    target_link_libraries(test_port_sc2_wolfcrypt PRIVATE
-        osdp_core osdp_port_sc2_wolfcrypt tiny_kmac unity)
-    add_test(NAME test_port_sc2_wolfcrypt COMMAND test_port_sc2_wolfcrypt)
+    add_executable(test_port_osdp3_wolfcrypt test_port_osdp3_wolfcrypt.c)
+    target_link_libraries(test_port_osdp3_wolfcrypt PRIVATE
+        osdp_core osdp_port_osdp3_wolfcrypt tiny_kmac unity)
+    add_test(NAME test_port_osdp3_wolfcrypt COMMAND test_port_osdp3_wolfcrypt)
 endif()
 
 if(TARGET osdp_port_pair_wolfcrypt)

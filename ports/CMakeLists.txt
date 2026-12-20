@@ -5,7 +5,7 @@
 # implementations.
 #
 # The freestanding core deliberately vendors no crypto: osdp_sc_crypto_t (and
-# on the SC2 line its siblings) are contracts the consumer fills in. That is
+# on the OSDP 3 line its siblings) are contracts the consumer fills in. That is
 # right for a product, and awkward for everything else — every test suite and
 # host tool then needs the same handful of primitives, and they drifted into
 # private copies of identical code.
@@ -37,7 +37,7 @@ if(TARGET tiny_aes)
     )
 
     # tiny_aes stays PRIVATE: nothing that links this target should inherit
-    # the vendored AES headers, and on the SC2 line the 256-bit sibling
+    # the vendored AES headers, and on the OSDP 3 line the 256-bit sibling
     # publishes PUBLIC defines that would recompile a dependent's own sources
     # against the wrong key schedule. Keeping the linkage private here is what
     # stops that spreading.
@@ -51,7 +51,7 @@ if(TARGET tiny_aes)
     add_library(osdp::port_sc_tiny ALIAS osdp_port_sc_tiny)
 endif()
 
-# osdp_port_pair_pqclean — ML-KEM-768 / ML-DSA-44 / SHA-256 for SC2 asymmetric
+# osdp_port_pair_pqclean — ML-KEM-768 / ML-DSA-44 / SHA-256 for OSDP 3 asymmetric
 # pairing, over the vendored PQClean. Shared by the pairing KATs and the
 # interop tools; a product binds WolfSSL or another PQC library instead.
 # PQClean, like tiny_aes, comes from vendor/ and exists only with tests or
@@ -104,7 +104,7 @@ endif()
 # osdp_port_sc_wolfcrypt — AES-128 ECB (+ optional DRBG) over wolfCrypt.
 # Point CMAKE_PREFIX_PATH (or wolfssl_DIR) at a wolfSSL install built with
 # -DWOLFSSL_AESECB=yes; the port refuses to compile without HAVE_AES_ECB.
-# The SC2 and pairing ports below share the option and the wolfSSL install.
+# The OSDP 3 and pairing ports below share the option and the wolfSSL install.
 if(OSDP_PORT_WOLFCRYPT)
     find_package(wolfssl CONFIG REQUIRED)
 
@@ -127,29 +127,29 @@ if(OSDP_PORT_WOLFCRYPT)
 
     add_library(osdp::port_sc_wolfcrypt ALIAS osdp_port_sc_wolfcrypt)
 
-    # osdp_port_sc2_wolfcrypt — AES-256-GCM + AES-256 block (+ optional DRBG)
-    # for SC2. kmac256 is the caller's: wolfCrypt has no cSHAKE/KMAC. Needs
+    # osdp_port_osdp3_wolfcrypt — AES-256-GCM + AES-256 block (+ optional DRBG)
+    # for OSDP 3. kmac256 is the caller's: wolfCrypt has no cSHAKE/KMAC. Needs
     # HAVE_AESGCM, on in wolfSSL's default build.
-    add_library(osdp_port_sc2_wolfcrypt STATIC
-        wolfcrypt/osdp_sc2_wolfcrypt.c
+    add_library(osdp_port_osdp3_wolfcrypt STATIC
+        wolfcrypt/osdp3_wolfcrypt.c
     )
 
-    target_include_directories(osdp_port_sc2_wolfcrypt
+    target_include_directories(osdp_port_osdp3_wolfcrypt
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/wolfcrypt
     )
 
-    target_link_libraries(osdp_port_sc2_wolfcrypt
+    target_link_libraries(osdp_port_osdp3_wolfcrypt
         PUBLIC osdp_core wolfssl::wolfssl
     )
 
-    target_compile_features(osdp_port_sc2_wolfcrypt PUBLIC c_std_11)
+    target_compile_features(osdp_port_osdp3_wolfcrypt PUBLIC c_std_11)
 
-    add_library(osdp::port_sc2_wolfcrypt ALIAS osdp_port_sc2_wolfcrypt)
+    add_library(osdp::port_osdp3_wolfcrypt ALIAS osdp_port_osdp3_wolfcrypt)
 
     # osdp_port_pair_wolfcrypt — ML-KEM-768 / ML-DSA-44 / SHA-256 / HMAC /
-    # HKDF for SC2 pairing. Only when the installed wolfSSL was built with
+    # HKDF for OSDP 3 pairing. Only when the installed wolfSSL was built with
     # the PQC schemes (CMake: -DWOLFSSL_MLKEM=yes -DWOLFSSL_MLDSA=yes, plus
-    # -DWOLFSSL_HKDF=yes), so a wolfSSL built for the SC1 port alone keeps
+    # -DWOLFSSL_HKDF=yes), so a wolfSSL built for the OSDP 2 port alone keeps
     # configuring. Probed from its options.h rather than assumed.
     include(CheckSymbolExists)
     get_target_property(_osdp_wolfssl_inc wolfssl::wolfssl

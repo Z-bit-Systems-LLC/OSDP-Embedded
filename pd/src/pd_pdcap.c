@@ -68,7 +68,7 @@ osdp_status_t osdp_pd_check_pdcap(const osdp_pd_t           *pd,
     }
 
     const bool sc_ready = osdp_pd_internal_sc_configured(pd) ||
-                          osdp_pd_internal_sc2_configured(pd);
+                          osdp_pd_internal_osdp3_configured(pd);
 
     for (size_t i = 0; i < count; i++) {
         const osdp_pdcap_record_t *r = &records[i];

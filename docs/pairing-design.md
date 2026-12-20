@@ -1,34 +1,34 @@
-# OSDP-SC2 Asymmetric Device Pairing — Design & Plan
+# OSDP 3 Asymmetric Device Pairing — Design & Plan
 
 Status: **proposed** (research complete, awaiting implementation sign-off).
-Oracle: OSDP.Net `feature/osdp-sc2`, HEAD `f0f102bd1` (incl. the "Pairing
+Oracle: OSDP.Net `feature/osdp3`, HEAD `f0f102bd1` (incl. the "Pairing
 live bring-up" fixes from 38400-baud RS-485 testing), `src/OSDP.Net/Pairing/`
 and `docs/pairing-overview.md`.
 
 This document is the cold-start reference for adding **certificate-based
-(asymmetric) initialization** to Secure Channel 2. Read it alongside
-[../CLAUDE.md](../CLAUDE.md) (locked decisions) and the SC2 section of
+(asymmetric) initialization** to OSDP 3. Read it alongside
+[../CLAUDE.md](../CLAUDE.md) (locked decisions) and the OSDP 3 section of
 [PLAN.md](PLAN.md).
 
 ## 1. What this feature is (and is not)
 
-It is **not** a change to the SCS_21..28 SC2 handshake. It is a separate,
+It is **not** a change to the SCS_21..28 OSDP 3 handshake. It is a separate,
 **cleartext pairing exchange** — SIA-provisional name *"OSDP Asymmetric
 Device Pairing"* — that runs **once, before any secure channel**, and whose
-only output is the **32-byte SC2 SCBK**. After pairing derives the SCBK, the
-existing symmetric SC2 handshake runs unchanged with that key.
+only output is the **32-byte OSDP 3 SCBK**. After pairing derives the SCBK, the
+existing symmetric OSDP 3 handshake runs unchanged with that key.
 
 ```
 1. ACU adds the PD UNSECURED, polls it in cleartext.
 2. Pairing (osdp_PAIR 0xB0 / osdp_PAIRR 0x8A) → both sides derive a 32-byte SCBK.   ← NEW
-3. ACU re-adds the PD as SC2 (SEC_BLK_DATA[0]=0x02) with the derived SCBK.
+3. ACU re-adds the PD as OSDP 3 (SEC_BLK_DATA[0]=0x02) with the derived SCBK.
 4. Existing CHLNG/CCRYPT/SCRYPT/RMAC_I (SCS_21..24) handshake with that SCBK.
 5. Existing AES-256-GCM traffic (SCS_25..28), unchanged.
 ```
 
 The pairing is an **EDHOC-style, fully post-quantum, mutual-auth key
-agreement**. Everything in the current SC2 record layer (`core/src/sc2/`,
-`pd_sc2.c`, `acu_sc2.c`) is untouched; this is a new opt-in front-end that
+agreement**. Everything in the current OSDP 3 record layer (`core/src/osdp3/`,
+`pd_osdp3.c`, `acu_osdp3.c`) is untouched; this is a new opt-in front-end that
 provisions the key those files already consume.
 
 ### Locked decisions for this feature (agreed 2026-07-05)
@@ -42,13 +42,13 @@ provisions the key those files already consume.
   reassembly helper dedicated to PAIR/PAIRR. Do **not** generalize to
   CRAUTH / file-transfer yet (still out of scope per CLAUDE.md).
 - **Wire format: mirror OSDP.Net exactly**, byte-for-byte, so live interop
-  against `feature/osdp-sc2` works now. The format is experimental / not
+  against `feature/osdp3` works now. The format is experimental / not
   SIA-assigned; a future spec change is a coordinated update to both
   codebases. All provisional codes/strings are centralized (§6) to keep
   that a small change.
 - **Crypto is fully pluggable; no backend is baked in.** Every asymmetric
   and hashing primitive crosses the `osdp_pair_crypto_t` HAL (§4) — exactly
-  like SC1's `osdp_sc_crypto_t` and SC2's `osdp_sc2_crypto_t`. The core
+  like OSDP 2's `osdp_sc_crypto_t` and OSDP 3's `osdp3_crypto_t`. The core
   contains zero ML-KEM / ML-DSA / SHA-3 / HKDF code. **Tests/CI use vendored
   PQClean** (ML-KEM-768 + ML-DSA-44 + SHA-256, CC0, under `vendor/pqclean/`)
   — self-contained like `tiny-*`, so the KATs run hermetically on the
@@ -261,8 +261,8 @@ rust/osdp/             # safe wrapper: PairCrypto trait + pair APIs; sys.rs + bu
 New CMake target `osdp::pair` (opt-in, linked only by apps that pair). The
 whole pairing feature — including the cleartext fragment transport — lives
 in this one module rather than being split into baseline command/reply
-codecs, mirroring how SC1/SC2 keep their protocol-internal framing in
-`osdp::sc` / the SC2 sources instead of `osdp::messages`. `osdp::core` /
+codecs, mirroring how OSDP 2/OSDP 3 keep their protocol-internal framing in
+`osdp::sc` / the OSDP 3 sources instead of `osdp::messages`. `osdp::core` /
 `messages` / `pd` / `acu` are untouched except for the two provisional wire
 codes (`OSDP_CMD_PAIR` in `osdp_commands.h`, `OSDP_REPLY_PAIRR` in
 `osdp_replies.h`) so dispatch can name the frames. Both PAIR and PAIRR share
@@ -315,7 +315,7 @@ Transport-free session structs (pure, injectable randomness), mirroring
   SCBK, emit Msg3) → process Result (verify mac_R) → PairingResult
 
 **Opt-in gate:** a PD with no pairing config NAKs osdp_PAIR (Unknown
-Command Code) → ACU sees `NotSupported`. Pure pre-shared-key SC2 and SC1
+Command Code) → ACU sees `NotSupported`. Pure pre-shared-key OSDP 3 and OSDP 2
 are unaffected. A pairing-capable PD advertises `osdp_PAIR` in its
 capabilities and accepts the command unsecured.
 
@@ -323,12 +323,12 @@ Status enum (wire): `0x00 ok / 0x01 auth-fail / 0x02 persist-fail /
 0x03 policy / 0x04 protocol`; local-only: cert-rejected, key-confirm-fail,
 not-supported, timeout, unknown-cred-ref.
 
-### 5.1 Deterministic cleartext→SC2 handoff (from live RS-485 testing)
+### 5.1 Deterministic cleartext→OSDP 3 handoff (from live RS-485 testing)
 
 The OSDP.Net "Pairing live bring-up" commit (`f0f102bd1`, 38400-baud serial)
 pinned the exact handoff sequencing. These are **driver** rules (Phases
 4–6); they do not affect the wire format of the transport, CBOR, C509, or
-crypto layers. The whole flow — cleartext pairing, then SC2 — happens over
+crypto layers. The whole flow — cleartext pairing, then OSDP 3 — happens over
 **one connection** with no reconnect, no sleep, and no timing delay:
 
 - **Message 2 is delivered by polling; the Result is delivered inline.**
@@ -341,22 +341,22 @@ crypto layers. The whole flow — cleartext pairing, then SC2 — happens over
 - **PD ordering: send the Result, THEN activate the key.** On Message 3
   success the PD derives the SCBK, runs the persistence callback, **sends
   the cleartext Result**, and only *after that byte is on the wire* applies
-  the SCBK to its running SC2 session in place and switches to
-  require-security (OSDP.Net: `ActivatePairedKey` → set key, reset SC2
+  the SCBK to its running OSDP 3 session in place and switches to
+  require-security (OSDP.Net: `ActivatePairedKey` → set key, reset OSDP 3
   context, `SecurityMode=FullSecurity`, `RequireSecurity=true`). This
   strict "reply-before-activate" order guarantees the PD is ready before the
   ACU's first `CHLNG`. In our C model this is the existing KEYSET-style
-  in-place SCBK write into `pd->sc2.scbk`, staged until the Result frame is
-  emitted, plus flipping the PD to "SC2 now required."
-- **During pairing the PD is an unsecured but SC2-capable device.** It runs
-  an SC2 channel with a placeholder key (`RequireSecurity=false`,
+  in-place SCBK write into `pd->osdp3.scbk`, staged until the Result frame is
+  emitted, plus flipping the PD to "OSDP 3 now required."
+- **During pairing the PD is an unsecured but OSDP 3-capable device.** It runs
+  an OSDP 3 channel with a placeholder key (`RequireSecurity=false`,
   `SecureChannelVersion=V2`); pairing swaps in the real SCBK. Our
-  `osdp_sc2_session_t` already separates the stored SCBK from the
-  established session, so this is just "write SCBK, mark SC2 required."
+  `osdp3_session_t` already separates the stored SCBK from the
+  established session, so this is just "write SCBK, mark OSDP 3 required."
 - **ACU: challenge immediately on the same connection.** After
-  `ProcessResult` the ACU re-adds the device as SC2 with the derived key and
-  issues the SC2 handshake straight away — our existing
-  `osdp_acu_start_sc2_handshake`. The protocol round-trip (PD activates →
+  `ProcessResult` the ACU re-adds the device as OSDP 3 with the derived key and
+  issues the OSDP 3 handshake straight away — our existing
+  `osdp_acu_start_osdp3_handshake`. The protocol round-trip (PD activates →
   Result → ACU receives → ACU challenges) is what enforces ordering, so no
   delay is needed.
 - **The PD-side result callback surfaces the authenticated peer**, not just
@@ -412,11 +412,11 @@ to confirm in Phase 0:
   core only), so at least the signed/hashed spans must be buffered. Decide
   buffer-vs-stream granularity in Phase 0/3.
 - Tiny MCUs without the RAM simply don't enable `osdp::pair` (linker GC
-  drops it); they keep pre-shared-key SC2.
+  drops it); they keep pre-shared-key OSDP 3.
 
 ## 8. Phasing
 
-Mirrors the SC1/SC2 phase style. Deterministic parts are validated against
+Mirrors the OSDP 2/OSDP 3 phase style. Deterministic parts are validated against
 fixed vectors (§9) even though the full E2E SCBK is randomized.
 
 - **Phase 0 ☑ — transport.** `core/src/pair/fragment.c` (0xB0/0x8A carrier)
@@ -441,20 +441,20 @@ fixed vectors (§9) even though the full E2E SCBK is randomized.
   driver (reassembly, 30 s timeout, `on_scbk_established` surfacing the peer
   identity). Opt-in gate / NAK-when-unconfigured. **Deterministic handoff
   (§5.1): deliver the Result inline, then apply the SCBK in place and flip
-  to SC2-required strictly after the Result is sent.**
+  to OSDP 3-required strictly after the Result is sent.**
 - **Phase 5 — ACU side.** `session.c` ACU initiator + `acu/src/acu_pair.c`
   driver (fragment send, multipart receive, per-message timeout, rejection
   surfacing).
 - **Phase 6 — loopback.** `tests/test_loopback_pair.c`: both real state
   machines complete the exchange and derive an **identical SCBK**; then the
-  **in-place cleartext→SC2 handoff on the same wire** (§5.1: inline Result →
+  **in-place cleartext→OSDP 3 handoff on the same wire** (§5.1: inline Result →
   PD applies SCBK after sending → ACU challenges immediately) drives the
-  existing SC2 handshake + a POLL/ACK under SCS_27 — full provisioning-
+  existing OSDP 3 handshake + a POLL/ACK under SCS_27 — full provisioning-
   through-operation path in-process. Untrusted-CA, tampered Msg2/Msg3, and
   persist-fail negatives.
 - **Phase 7 — WolfSSL backend + live interop.** ☑ backend:
   `ports/wolfcrypt/osdp_pair_wolfcrypt.{h,c}` (wolfCrypt ML-KEM-768 +
-  ML-DSA-44 + SHA-256/HMAC/HKDF) and `osdp_sc2_wolfcrypt.{h,c}` (AES-256-GCM
+  ML-DSA-44 + SHA-256/HMAC/HKDF) and `osdp3_wolfcrypt.{h,c}` (AES-256-GCM
   + block, and KMAC256 on wolfSSL ≥ 5.9.4 with `WOLFSSL_KMAC`). Draws randomness
   in PQClean's exact sizes and order, so `test_port_pair_wolfcrypt` checks
   byte-identical keys / ct / ss / signatures against `ports/pqclean`, loads a

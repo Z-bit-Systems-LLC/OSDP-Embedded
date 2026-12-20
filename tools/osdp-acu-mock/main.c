@@ -36,9 +36,9 @@
 #include "osdp/osdp_commands.h"
 #include "osdp/osdp_replies.h"
 #include "osdp/osdp_sc.h"
-#include "osdp/osdp_sc2.h"
+#include "osdp/osdp3.h"
 #include "osdp/osdp_sc_crypto.h"
-#include "sc2_adapter.h"
+#include "osdp3_adapter.h"
 #include "serial.h"
 
 #include <signal.h>
@@ -135,7 +135,7 @@ typedef struct app {
     unsigned int         poll_interval_ms;
     bool                 sc_enabled;
     bool                 sc_use_default_key;
-    bool                 sc_is_v2;   /* true = OSDP-SC2 (AES-256-GCM) */
+    bool                 sc_is_osdp3;   /* true = OSDP 3 (AES-256-GCM) */
 } app_t;
 
 /* ---- Callbacks ----------------------------------------------------- */
@@ -195,8 +195,8 @@ static void on_sc_event(void *user, const osdp_acu_sc_event_t *e)
          * re-handshake so the user doesn't have to restart the run. */
         fprintf(stderr, "  (auto-restarting handshake)\n");
         app->phase = SEND_PHASE_PENDING_SC;
-        const osdp_status_t r = app->sc_is_v2
-            ? osdp_acu_start_sc2_handshake(app->acu, app->pd_address)
+        const osdp_status_t r = app->sc_is_osdp3
+            ? osdp_acu_start_osdp3_handshake(app->acu, app->pd_address)
             : osdp_acu_start_sc_handshake(app->acu, app->pd_address,
                                           app->sc_use_default_key);
         if (r != OSDP_OK) {
@@ -218,10 +218,10 @@ typedef struct cli {
         SC_NONE,
         SC_SCBKD,
         SC_SCBK_CUSTOM,
-        SC_SCBK2,          /* OSDP-SC2: 32-byte AES-256 SCBK */
+        SC_SCBK2,          /* OSDP 3: 32-byte AES-256 SCBK */
     }            sc_mode;
     uint8_t      sc_custom_key[OSDP_SC_KEY_LEN];
-    uint8_t      sc2_key[OSDP_SC2_KEY_LEN];
+    uint8_t      osdp3_key[OSDP3_KEY_LEN];
     unsigned int poll_interval_ms;
     int          verbose;
 } cli_t;
@@ -239,8 +239,8 @@ static void usage(const char *prog)
         "                          often poll every 20-50ms — smaller is fine,\n"
         "                          the send scheduler won't outrun PD replies)\n"
         "  --sc=MODE             Secure Channel: 'off' (default), 'scbkd' (SCBK-D),\n"
-        "                                        'scbk:HEX32' (SC1 custom 16-byte key),\n"
-        "                                        'scbk2:HEX64' (SC2 AES-256 32-byte key)\n"
+        "                                        'scbk:HEX32' (OSDP 2 custom 16-byte key),\n"
+        "                                        'scbk2:HEX64' (OSDP 3 AES-256 32-byte key)\n"
         "  -v / -vv              verbose: -v prints sent commands, -vv adds idle ticks\n"
         "  -h, --help            this help\n"
         "\n"
@@ -300,8 +300,8 @@ static bool parse_args(int argc, char **argv, cli_t *out)
             } else if (strcmp(mode, "scbkd") == 0) {
                 out->sc_mode = SC_SCBKD;
             } else if (strncmp(mode, "scbk2:", 6) == 0) {
-                if (!parse_hex_keyn(mode + 6, out->sc2_key,
-                                    OSDP_SC2_KEY_LEN)) {
+                if (!parse_hex_keyn(mode + 6, out->osdp3_key,
+                                    OSDP3_KEY_LEN)) {
                     fprintf(stderr,
                             "--sc=scbk2:HEX requires 64 hex chars (32 bytes)\n");
                     return false;
@@ -350,8 +350,8 @@ static bool maybe_send_next(app_t *app)
      * otherwise leave the tool stuck; retrying makes start ordering not
      * matter for a live interop test. */
     if (app->phase == SEND_PHASE_PENDING_SC) {
-        const osdp_status_t r = app->sc_is_v2
-            ? osdp_acu_start_sc2_handshake(app->acu, app->pd_address)
+        const osdp_status_t r = app->sc_is_osdp3
+            ? osdp_acu_start_osdp3_handshake(app->acu, app->pd_address)
             : osdp_acu_start_sc_handshake(app->acu, app->pd_address,
                                           app->sc_use_default_key);
         if (r == OSDP_OK && app->verbose >= 1) {
@@ -443,7 +443,7 @@ int main(int argc, char **argv)
     app.poll_interval_ms = cli.poll_interval_ms;
     app.sc_enabled       = (cli.sc_mode != SC_NONE);
     app.sc_use_default_key = (cli.sc_mode == SC_SCBKD);
-    app.sc_is_v2         = (cli.sc_mode == SC_SCBK2);
+    app.sc_is_osdp3         = (cli.sc_mode == SC_SCBK2);
     app.phase            = app.sc_enabled
                               ? SEND_PHASE_PENDING_SC
                               : SEND_PHASE_INIT;
@@ -466,14 +466,14 @@ int main(int argc, char **argv)
 
     /* Optionally configure Secure Channel. The crypto vtable + per-PD
      * key both need to be in place before start_sc_handshake. */
-    if (app.sc_is_v2) {
-        osdp_acu_set_sc2_crypto(&acu, acu_mock_sc2_crypto());
-        (void)osdp_acu_set_pd_sc2_scbk(&acu, cli.pd_address, cli.sc2_key);
+    if (app.sc_is_osdp3) {
+        osdp_acu_set_osdp3_crypto(&acu, acu_mock_osdp3_crypto());
+        (void)osdp_acu_set_pd_osdp3_scbk(&acu, cli.pd_address, cli.osdp3_key);
         const osdp_status_t r =
-            osdp_acu_start_sc2_handshake(&acu, cli.pd_address);
+            osdp_acu_start_osdp3_handshake(&acu, cli.pd_address);
         if (r != OSDP_OK) {
             fprintf(stderr,
-                    "osdp-acu-mock: start_sc2_handshake failed: %d\n",
+                    "osdp-acu-mock: start_osdp3_handshake failed: %d\n",
                     (int)r);
             serial_close(serial);
             return 1;
@@ -504,7 +504,7 @@ int main(int argc, char **argv)
             cli.port, cli.baud, cli.pd_address,
             cli.sc_mode == SC_NONE        ? "off"
           : cli.sc_mode == SC_SCBKD       ? "SCBK-D"
-          : cli.sc_mode == SC_SCBK2       ? "SC2 (AES-256)"
+          : cli.sc_mode == SC_SCBK2       ? "OSDP 3 (AES-256)"
                                           : "SCBK (custom)",
             cli.poll_interval_ms);
 

@@ -17,10 +17,10 @@ add_library(osdp_core STATIC
     src/sc/payload.c
     src/sc/session.c
     src/sc/wrap.c
-    src/sc2/keys.c
-    src/sc2/crypto.c
-    src/sc2/session.c
-    src/sc2/wrap.c
+    src/osdp3/keys.c
+    src/osdp3/crypto.c
+    src/osdp3/session.c
+    src/osdp3/wrap.c
 )
 
 target_include_directories(osdp_core
@@ -100,9 +100,9 @@ target_compile_features(osdp_messages PUBLIC c_std_11)
 
 add_library(osdp::messages ALIAS osdp_messages)
 
-# osdp::pair — optional SC2 asymmetric device pairing. A self-contained,
+# osdp::pair — optional OSDP 3 asymmetric device pairing. A self-contained,
 # opt-in module (linked only by applications that pair) whose only output
-# is the 32-byte SC2 SCBK; the SC2 record layer in osdp::core does not
+# is the 32-byte OSDP 3 SCBK; the OSDP 3 record layer in osdp::core does not
 # depend on it. Phase 0 ships the cleartext transport (osdp_PAIR / osdp_PAIRR
 # fragment carrier + multipart reassembly); later phases add the C509 cert,
 # key schedule, message codecs, and the PD/ACU session state machines.

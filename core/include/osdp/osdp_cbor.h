@@ -12,7 +12,7 @@ extern "C" {
 
 /* osdp_cbor — a minimal canonical-CBOR (RFC 8949) writer/reader.
  *
- * Just enough CBOR for OSDP-SC2 pairing: unsigned integers, byte strings,
+ * Just enough CBOR for OSDP 3 pairing: unsigned integers, byte strings,
  * text strings, and definite-length arrays. No maps, tags, negatives,
  * floats, or indefinite-length items are produced or accepted. Encoding is
  * deterministic/canonical — definite lengths and shortest-form integer

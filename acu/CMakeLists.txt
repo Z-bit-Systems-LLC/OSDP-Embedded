@@ -8,7 +8,7 @@
 add_library(osdp_acu STATIC
     src/acu.c
     src/acu_sc.c
-    src/acu_sc2.c
+    src/acu_osdp3.c
 )
 
 target_include_directories(osdp_acu

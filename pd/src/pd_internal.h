@@ -12,13 +12,13 @@
 
 /* Which channel an accepted command arrived on. The unified dispatch is
  * otherwise channel-agnostic; this only selects the KEYSET variant, because
- * SC1 rotates a 16-byte AES-128 SCBK (key_type 0x01) and SC2 a 32-byte
- * AES-256 one (key_type 0x02). A plaintext KEYSET rotates the SC1 key, which
+ * OSDP 2 rotates a 16-byte AES-128 SCBK (key_type 0x01) and OSDP 3 a 32-byte
+ * AES-256 one (key_type 0x02). A plaintext KEYSET rotates the OSDP 2 key, which
  * is what the pre-refactor code did. */
 typedef enum osdp_pd_channel {
     OSDP_PD_CH_PLAIN = 0,
-    OSDP_PD_CH_SC1,
-    OSDP_PD_CH_SC2
+    OSDP_PD_CH_OSDP2,
+    OSDP_PD_CH_OSDP3
 } osdp_pd_channel_t;
 
 /* What the caller should do with the result of a dispatch.
@@ -54,8 +54,8 @@ osdp_status_t osdp_pd_internal_build_busy(osdp_pd_t          *pd,
  * the library handles itself (osdp_COMSET, osdp_FILETRANSFER), when to call
  * the application handler, the KEYSET hook, and the reader-state observation.
  * It knows nothing about framing, Secure Channel wrapping, or the SQN cache —
- * each caller frames the result its own way (plaintext build_reply, SC1
- * osdp_sc_wrap_frame, SC2 osdp_sc2_wrap_frame), which is the ONLY thing that
+ * each caller frames the result its own way (plaintext build_reply, OSDP 2
+ * osdp_sc_wrap_frame, OSDP 3 osdp3_wrap_frame), which is the ONLY thing that
  * legitimately differs between the paths.
  *
  * `payload` is always plaintext: the SC callers unwrap before calling.
@@ -85,10 +85,10 @@ osdp_pd_dispatch_outcome_t osdp_pd_internal_dispatch(
 bool osdp_pd_internal_dequeue_event(osdp_pd_t *pd, osdp_pd_reply_t *reply);
 
 /* Decode a KEYSET payload carrying a 32-byte AES-256 SCBK (key_type 0x02)
- * and apply it to pd->sc2.scbk. The SC2 counterpart of
+ * and apply it to pd->osdp3.scbk. The OSDP 3 counterpart of
  * osdp_pd_internal_apply_keyset, with the same "next handshake uses the new
- * key; the live session keeps running" semantic. Defined in pd_sc2.c. */
-osdp_status_t osdp_pd_internal_apply_sc2_keyset(osdp_pd_t     *pd,
+ * key; the live session keeps running" semantic. Defined in pd_osdp3.c. */
+osdp_status_t osdp_pd_internal_apply_osdp3_keyset(osdp_pd_t     *pd,
                                                 const uint8_t *payload,
                                                 size_t         payload_len);
 
@@ -96,16 +96,16 @@ osdp_status_t osdp_pd_internal_apply_sc2_keyset(osdp_pd_t     *pd,
  * attempt the handshake. */
 bool osdp_pd_internal_sc_configured(const osdp_pd_t *pd);
 
-/* Whether the PD has enough Secure Channel 2 configuration (crypto
- * vtable + 32-byte SCBK + cUID) to attempt the SC2 handshake. */
-bool osdp_pd_internal_sc2_configured(const osdp_pd_t *pd);
+/* Whether the PD has enough OSDP 3 configuration (crypto
+ * vtable + 32-byte SCBK + cUID) to attempt the OSDP 3 handshake. */
+bool osdp_pd_internal_osdp3_configured(const osdp_pd_t *pd);
 
-/* Process an SC2 SCB-bearing inbound frame (SCS_21..28): handshake
+/* Process an OSDP 3 SCB-bearing inbound frame (SCS_21..28): handshake
  * messages produce inline replies into the bound TX buffer; operational
  * SCS_25/27 traffic unwraps, dispatches to the application handler
  * with plaintext, and wraps the reply as SCS_28. Returns the byte
  * count written into the bound TX buffer, or 0 if no reply should be sent. */
-size_t osdp_pd_internal_handle_sc2_into_tx(osdp_pd_t          *pd,
+size_t osdp_pd_internal_handle_osdp3_into_tx(osdp_pd_t          *pd,
                                            const osdp_frame_t *cmd);
 
 /* Build a NAK reply into the bound TX buffer for `cmd` carrying `error_code`,

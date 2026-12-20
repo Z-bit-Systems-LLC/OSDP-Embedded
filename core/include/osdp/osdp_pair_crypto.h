@@ -10,14 +10,14 @@
 extern "C" {
 #endif
 
-/* osdp_pair_crypto — abstract cryptographic HAL for OSDP-SC2 asymmetric
+/* osdp_pair_crypto — abstract cryptographic HAL for OSDP 3 asymmetric
  * device pairing.
  *
  * Pairing is a post-quantum, EDHOC-style mutual-auth key agreement:
  * ML-KEM-768 (FIPS 203) for key encapsulation, ML-DSA-44 (FIPS 204,
  * deterministic) for signatures and the C509 certificate PKI, and
  * HKDF/HMAC/SHA-256 for the key schedule and key confirmation. As with the
- * SC1 (osdp_sc_crypto_t) and SC2 (osdp_sc2_crypto_t) HALs, the freestanding
+ * OSDP 2 (osdp_sc_crypto_t) and OSDP 3 (osdp3_crypto_t) HALs, the freestanding
  * core implements NONE of it — the consumer supplies every primitive. A PQC
  * library (WolfSSL, mbedTLS + liboqs, OpenSSL 3.5+, a hardware accelerator,
  * an MCU PQClean build) binds to this one contract with no core change.

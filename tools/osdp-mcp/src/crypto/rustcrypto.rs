@@ -12,7 +12,8 @@ use aes_gcm::Aes256Gcm;
 use tiny_keccak::{Hasher, Kmac};
 
 use osdp_embedded::sc::{
-    ScCrypto, ScCrypto2, AES_BLOCK_LEN, AES_KEY_LEN, SC2_KEY_LEN, SC2_NONCE_LEN, SC2_TAG_LEN,
+    Osdp3Crypto, ScCrypto, AES_BLOCK_LEN, AES_KEY_LEN, OSDP3_KEY_LEN, OSDP3_NONCE_LEN,
+    OSDP3_TAG_LEN,
 };
 
 pub struct RustCryptoBackend;
@@ -64,24 +65,24 @@ impl ScCrypto for RustCryptoBackend {
     }
 }
 
-/// OSDP-SC2 backend: AES-256-GCM ([`aes_gcm`]) + KMAC256
+/// OSDP 3 backend: AES-256-GCM ([`aes_gcm`]) + KMAC256
 /// ([`tiny_keccak`]) + a raw AES-256 block ([`aes`]). Pure Rust,
 /// `getrandom` for the RNG. Backs the MCP virtual PD's `scbk2` mode.
-pub struct RustCrypto2Backend;
+pub struct RustCryptoOsdp3Backend;
 
-impl RustCrypto2Backend {
+impl RustCryptoOsdp3Backend {
     pub fn new() -> Self {
         Self
     }
 }
 
-impl Default for RustCrypto2Backend {
+impl Default for RustCryptoOsdp3Backend {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ScCrypto2 for RustCrypto2Backend {
+impl Osdp3Crypto for RustCryptoOsdp3Backend {
     fn kmac256(&mut self, key: &[u8], data: &[u8], out: &mut [u8]) -> osdp_embedded::Result<()> {
         let mut mac = Kmac::v256(key, &[]);
         mac.update(data);
@@ -91,12 +92,12 @@ impl ScCrypto2 for RustCrypto2Backend {
 
     fn aes256_gcm_encrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
-        nonce: &[u8; SC2_NONCE_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
+        nonce: &[u8; OSDP3_NONCE_LEN],
         aad: &[u8],
         pt: &[u8],
         ct: &mut [u8],
-        tag: &mut [u8; SC2_TAG_LEN],
+        tag: &mut [u8; OSDP3_TAG_LEN],
     ) -> osdp_embedded::Result<()> {
         let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
         let mut buf = pt.to_vec();
@@ -110,11 +111,11 @@ impl ScCrypto2 for RustCrypto2Backend {
 
     fn aes256_gcm_decrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
-        nonce: &[u8; SC2_NONCE_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
+        nonce: &[u8; OSDP3_NONCE_LEN],
         aad: &[u8],
         ct: &[u8],
-        tag: &[u8; SC2_TAG_LEN],
+        tag: &[u8; OSDP3_TAG_LEN],
         pt: &mut [u8],
     ) -> osdp_embedded::Result<()> {
         let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
@@ -133,7 +134,7 @@ impl ScCrypto2 for RustCrypto2Backend {
 
     fn aes256_ecb_encrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
         in_: &[u8; 16],
         out: &mut [u8; 16],
     ) -> osdp_embedded::Result<()> {
@@ -146,7 +147,7 @@ impl ScCrypto2 for RustCrypto2Backend {
 
     fn rand_bytes(&mut self, out: &mut [u8]) -> osdp_embedded::Result<()> {
         getrandom::getrandom(out).map_err(|e| {
-            tracing::error!(?e, "getrandom failed in rustcrypto SC2 RNG");
+            tracing::error!(?e, "getrandom failed in rustcrypto OSDP 3 RNG");
             osdp_embedded::Error::NotSupported
         })
     }

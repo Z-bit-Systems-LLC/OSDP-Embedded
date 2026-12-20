@@ -4,7 +4,7 @@
 /* Multi-part message transport (spec 5.10).
  *
  * Lifted from core/src/pair/, which needed exactly this and got there first:
- * the SC2 pairing exchange sends certificates and key material that do not
+ * the OSDP 3 pairing exchange sends certificates and key material that do not
  * fit one frame, and its fragment header turned out to be byte-identical to
  * the spec's Table 4 rather than merely similar. Rather than keep a second
  * copy for the credential messages that will need it (osdp_PIVDATAR 7.20,

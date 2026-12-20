@@ -203,50 +203,50 @@ unsafe extern "C" fn rand_thunk(user: *mut c_void, out: *mut u8, len: usize) -> 
 }
 
 // ========================================================================
-// Secure Channel 2 (AES-256-GCM + KMAC256)
+// OSDP 3 (AES-256-GCM + KMAC256)
 // ========================================================================
 
-/// Length of an SC2 base key (SCBK) in bytes (AES-256).
-pub const SC2_KEY_LEN: usize = sys::OSDP_SC2_KEY_LEN;
-/// Length of the SC2 cUID in bytes.
-pub const SC2_CUID_LEN: usize = sys::OSDP_SC2_CUID_LEN;
+/// Length of an OSDP 3 base key (SCBK) in bytes (AES-256).
+pub const OSDP3_KEY_LEN: usize = sys::OSDP3_KEY_LEN;
+/// Length of the OSDP 3 cUID in bytes.
+pub const OSDP3_CUID_LEN: usize = sys::OSDP3_CUID_LEN;
 /// AES-256-GCM nonce length in bytes.
-pub const SC2_NONCE_LEN: usize = sys::OSDP_SC2_NONCE_LEN;
+pub const OSDP3_NONCE_LEN: usize = sys::OSDP3_NONCE_LEN;
 /// AES-256-GCM tag length in bytes.
-pub const SC2_TAG_LEN: usize = sys::OSDP_SC2_TAG_LEN;
+pub const OSDP3_TAG_LEN: usize = sys::OSDP3_TAG_LEN;
 
-/// Application-supplied crypto provider for OSDP-SC2. One instance per
-/// peer. Unlike [`ScCrypto`] (SC1, AES-128 + custom MAC), SC2 needs an
+/// Application-supplied crypto provider for OSDP 3. One instance per
+/// peer. Unlike [`ScCrypto`] (OSDP 2, AES-128 + custom MAC), OSDP 3 needs an
 /// AEAD (AES-256-GCM), a KMAC256, and a raw AES-256 block. Implementers
 /// on hosted targets typically wrap the [`aes-gcm`](https://crates.io/crates/aes-gcm),
 /// [`aes`](https://crates.io/crates/aes), and a SHA-3/KMAC crate; on
 /// bare metal, a hardware AES-GCM peripheral plus a compact Keccak.
-pub trait ScCrypto2: 'static {
+pub trait Osdp3Crypto: 'static {
     /// KMAC256 (empty customization) over `data` keyed by `key`, writing
-    /// `out.len()` bytes (SC2 always requests 32).
+    /// `out.len()` bytes (OSDP 3 always requests 32).
     fn kmac256(&mut self, key: &[u8], data: &[u8], out: &mut [u8]) -> Result<()>;
 
     /// AES-256-GCM encrypt: `ct` receives `pt.len()` bytes, `tag` the
     /// 16-byte authentication tag, over additional data `aad`.
     fn aes256_gcm_encrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
-        nonce: &[u8; SC2_NONCE_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
+        nonce: &[u8; OSDP3_NONCE_LEN],
         aad: &[u8],
         pt: &[u8],
         ct: &mut [u8],
-        tag: &mut [u8; SC2_TAG_LEN],
+        tag: &mut [u8; OSDP3_TAG_LEN],
     ) -> Result<()>;
 
     /// AES-256-GCM decrypt + verify. Returns `Err(BadCrc)` on tag
     /// mismatch; on success `pt` receives `ct.len()` bytes.
     fn aes256_gcm_decrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
-        nonce: &[u8; SC2_NONCE_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
+        nonce: &[u8; OSDP3_NONCE_LEN],
         aad: &[u8],
         ct: &[u8],
-        tag: &[u8; SC2_TAG_LEN],
+        tag: &[u8; OSDP3_TAG_LEN],
         pt: &mut [u8],
     ) -> Result<()>;
 
@@ -254,7 +254,7 @@ pub trait ScCrypto2: 'static {
     /// used for nonce derivation and the CBC-chained cryptograms.
     fn aes256_ecb_encrypt(
         &mut self,
-        key: &[u8; SC2_KEY_LEN],
+        key: &[u8; OSDP3_KEY_LEN],
         in_: &[u8; 16],
         out: &mut [u8; 16],
     ) -> Result<()>;
@@ -267,16 +267,16 @@ pub trait ScCrypto2: 'static {
 }
 
 #[cfg(any(feature = "pd", feature = "acu"))]
-pub(crate) type ScCrypto2Box = Box<dyn ScCrypto2>;
+pub(crate) type Osdp3CryptoBox = Box<dyn Osdp3Crypto>;
 
 #[cfg(any(feature = "pd", feature = "acu"))]
-/// Build a C `osdp_sc2_crypto_t` routing into the supplied trait object.
+/// Build a C `osdp3_crypto_t` routing into the supplied trait object.
 /// Returns the raw user pointer the caller must reclaim (via
 /// `Box::from_raw`) and stash inside the owning struct.
-pub(crate) fn build_vtable2(crypto: ScCrypto2Box) -> (sys::osdp_sc2_crypto_t, *mut c_void) {
-    let boxed: Box<ScCrypto2Box> = Box::new(crypto);
+pub(crate) fn build_osdp3_vtable(crypto: Osdp3CryptoBox) -> (sys::osdp3_crypto_t, *mut c_void) {
+    let boxed: Box<Osdp3CryptoBox> = Box::new(crypto);
     let user = Box::into_raw(boxed) as *mut c_void;
-    let v = sys::osdp_sc2_crypto_t {
+    let v = sys::osdp3_crypto_t {
         kmac256: Some(kmac_thunk),
         aes256_gcm_encrypt: Some(gcm_encrypt_thunk),
         aes256_gcm_decrypt: Some(gcm_decrypt_thunk),
@@ -298,7 +298,7 @@ unsafe extern "C" fn kmac_thunk(
     out: *mut u8,
     out_len: usize,
 ) -> sys::osdp_status_t {
-    let storage = &mut *(user as *mut ScCrypto2Box);
+    let storage = &mut *(user as *mut Osdp3CryptoBox);
     let key = core::slice::from_raw_parts(key, key_len);
     let data = core::slice::from_raw_parts(data, data_len);
     let out = core::slice::from_raw_parts_mut(out, out_len);
@@ -321,11 +321,11 @@ unsafe extern "C" fn gcm_encrypt_thunk(
     ct: *mut u8,
     tag: *mut u8,
 ) -> sys::osdp_status_t {
-    let storage = &mut *(user as *mut ScCrypto2Box);
-    let mut key_arr = [0u8; SC2_KEY_LEN];
-    let mut nonce_arr = [0u8; SC2_NONCE_LEN];
-    ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), SC2_KEY_LEN);
-    ptr::copy_nonoverlapping(nonce, nonce_arr.as_mut_ptr(), SC2_NONCE_LEN);
+    let storage = &mut *(user as *mut Osdp3CryptoBox);
+    let mut key_arr = [0u8; OSDP3_KEY_LEN];
+    let mut nonce_arr = [0u8; OSDP3_NONCE_LEN];
+    ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), OSDP3_KEY_LEN);
+    ptr::copy_nonoverlapping(nonce, nonce_arr.as_mut_ptr(), OSDP3_NONCE_LEN);
     let aad = if aad_len > 0 {
         core::slice::from_raw_parts(aad, aad_len)
     } else {
@@ -337,7 +337,7 @@ unsafe extern "C" fn gcm_encrypt_thunk(
         ptr::copy_nonoverlapping(pt, pt_buf.as_mut_ptr(), pt_len);
     }
     let mut ct_buf = alloc::vec![0u8; pt_len];
-    let mut tag_arr = [0u8; SC2_TAG_LEN];
+    let mut tag_arr = [0u8; OSDP3_TAG_LEN];
     let r = storage.aes256_gcm_encrypt(
         &key_arr,
         &nonce_arr,
@@ -350,7 +350,7 @@ unsafe extern "C" fn gcm_encrypt_thunk(
         if pt_len > 0 {
             ptr::copy_nonoverlapping(ct_buf.as_ptr(), ct, pt_len);
         }
-        ptr::copy_nonoverlapping(tag_arr.as_ptr(), tag, SC2_TAG_LEN);
+        ptr::copy_nonoverlapping(tag_arr.as_ptr(), tag, OSDP3_TAG_LEN);
     }
     match r {
         Ok(()) => sys::osdp_status_t::OSDP_OK,
@@ -371,13 +371,13 @@ unsafe extern "C" fn gcm_decrypt_thunk(
     tag: *const u8,
     pt: *mut u8,
 ) -> sys::osdp_status_t {
-    let storage = &mut *(user as *mut ScCrypto2Box);
-    let mut key_arr = [0u8; SC2_KEY_LEN];
-    let mut nonce_arr = [0u8; SC2_NONCE_LEN];
-    let mut tag_arr = [0u8; SC2_TAG_LEN];
-    ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), SC2_KEY_LEN);
-    ptr::copy_nonoverlapping(nonce, nonce_arr.as_mut_ptr(), SC2_NONCE_LEN);
-    ptr::copy_nonoverlapping(tag, tag_arr.as_mut_ptr(), SC2_TAG_LEN);
+    let storage = &mut *(user as *mut Osdp3CryptoBox);
+    let mut key_arr = [0u8; OSDP3_KEY_LEN];
+    let mut nonce_arr = [0u8; OSDP3_NONCE_LEN];
+    let mut tag_arr = [0u8; OSDP3_TAG_LEN];
+    ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), OSDP3_KEY_LEN);
+    ptr::copy_nonoverlapping(nonce, nonce_arr.as_mut_ptr(), OSDP3_NONCE_LEN);
+    ptr::copy_nonoverlapping(tag, tag_arr.as_mut_ptr(), OSDP3_TAG_LEN);
     let aad = if aad_len > 0 {
         core::slice::from_raw_parts(aad, aad_len)
     } else {
@@ -405,10 +405,10 @@ unsafe extern "C" fn ecb2_thunk(
     in_: *const u8,
     out: *mut u8,
 ) -> sys::osdp_status_t {
-    let storage = &mut *(user as *mut ScCrypto2Box);
-    let mut key_arr = [0u8; SC2_KEY_LEN];
+    let storage = &mut *(user as *mut Osdp3CryptoBox);
+    let mut key_arr = [0u8; OSDP3_KEY_LEN];
     let mut in_arr = [0u8; 16];
-    ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), SC2_KEY_LEN);
+    ptr::copy_nonoverlapping(key, key_arr.as_mut_ptr(), OSDP3_KEY_LEN);
     ptr::copy_nonoverlapping(in_, in_arr.as_mut_ptr(), 16);
     let mut out_arr = [0u8; 16];
     let r = storage.aes256_ecb_encrypt(&key_arr, &in_arr, &mut out_arr);
@@ -427,7 +427,7 @@ unsafe extern "C" fn rand2_thunk(
     out: *mut u8,
     len: usize,
 ) -> sys::osdp_status_t {
-    let storage = &mut *(user as *mut ScCrypto2Box);
+    let storage = &mut *(user as *mut Osdp3CryptoBox);
     let slice = core::slice::from_raw_parts_mut(out, len);
     match storage.rand_bytes(slice) {
         Ok(()) => sys::osdp_status_t::OSDP_OK,
