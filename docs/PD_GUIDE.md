@@ -1084,6 +1084,10 @@ separate call, so you can use your own RNG instead. Use one
 `osdp_sc_wolfcrypt_t` context per PD. The
 [wolfCrypt port guide](wolfssl-osp/README.md) covers the wolfSSL build flags.
 
+wolfSSL has its own license, GPLv3 or commercial from wolfSSL Inc., separate
+from OSDP-Embedded's. A commercial OSDP-Embedded license does not cover it: a
+closed-source product using this port needs a wolfSSL commercial license too.
+
 ### Configure keys and identity
 
 Bind the crypto, the cUID, and at least one key before the first inbound

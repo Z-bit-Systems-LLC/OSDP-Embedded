@@ -314,7 +314,9 @@ osdp_pd_set_sc_crypto(&pd, &crypto);
 The RNG is a separate call on purpose, so you can choose where RNG output comes
 from. See the
 [wolfCrypt port guide](https://github.com/Z-bit-Systems-LLC/OSDP-Embedded/blob/main/docs/wolfssl-osp/README.md)
-for wolfSSL build settings and design notes.
+for wolfSSL build settings and design notes. wolfSSL is licensed separately
+(GPLv3 or commercial from wolfSSL Inc.): a commercial OSDP-Embedded license does
+not cover it, so a closed-source product using this port needs both.
 
 **Notes:** store the SCBK in a secure element or protected flash region, never in
 plain application flash. Use `osdp_pd_set_sc_scbk_d()` for the spec's well-known
@@ -612,8 +614,8 @@ for the full explainer.
   whose captures validate our framing byte-for-byte.
 - **[tiny-AES-c](https://github.com/kokke/tiny-AES-c)** (Unlicense) — the AES-128
   primitive used by tests and host tools. Production builds bind their own.
-- **[wolfSSL](https://github.com/wolfSSL/wolfssl)** — wolfCrypt backs the optional
-  `ports/wolfcrypt` binding. It is not vendored here.
+- **[wolfSSL](https://github.com/wolfSSL/wolfssl)** (GPLv3 or commercial) —
+  wolfCrypt backs the optional `ports/wolfcrypt` binding. It is not vendored here.
 - **[Unity](https://github.com/ThrowTheSwitch/Unity)** — the vendored test framework.
 
 ## Support
