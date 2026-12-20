@@ -669,7 +669,18 @@ that aren't explicit in the spec:
   check; on `OSDP_ERR_BAD_CRC` / `_BAD_CHECKSUM` those fields are valid while
   the rest of `*out` is not. Bad-check frames for another address,
   broadcast/config traffic, and non-integrity decode errors stay silent.
-  Implemented in `pd/src/pd.c::osdp_pd_tick`.
+  **During an established session the NAK goes out on SQN 0 and the PD
+  drops the session** (spec D.6 offers that or silence; silence costs the
+  ACU a reply timeout to learn the same thing), so the ACU re-handshakes
+  before resending. Mid-handshake, with no session yet, it stays on the
+  command's SQN and the handshake survives — a corrupted CHLNG/SCRYPT is
+  just resent. Implemented in `pd/src/pd.c::reject_bad_check`, called from
+  `osdp_pd_tick`.
+- **The ACU resends after `osdp_NAK 0x01` on the same SQN**, exactly as
+  after a timeout (spec 7.1 / 5.8): the PD never processed the damaged
+  command, so it is still the one outstanding. Every other reply,
+  including other NAKs, advances the SQN.
+  `acu/src/acu.c::osdp_acu_internal_deliver_reply`.
 - **ACU session-loss conditions** (any one terminates the SC session,
   fires `OSDP_ACU_SC_EVENT_SESSION_LOST` or `_HANDSHAKE_FAILED`, and
   resets the slot to IDLE; the application can re-handshake at will):
@@ -678,8 +689,20 @@ that aren't explicit in the spec:
   - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal).
   - The PD goes silent for `OSDP_ACU_OFFLINE_TIMEOUT_MS` (5.7).
   - During the handshake itself: bad Client Cryptogram in CCRYPT, or
-    `sec_blk_data[0] == 0xFF` in RMAC_I, or the offline timeout fires
-    while still in `AWAITING_*`.
+    `sec_blk_data[0] == 0xFF` in RMAC_I, or a plaintext `osdp_NAK` to
+    `osdp_CHLNG` / `osdp_SCRYPT` (a PD with SC disabled, or a corrupted
+    handshake command), or the offline timeout fires while still in
+    `AWAITING_*`.
+
+  **A NAK that ends the session reaches `reply_cb` first**, carrying the
+  command it answers, then the SC event fires — so the application sees
+  *why* (`0x01` damaged in transit, `0x06` the PD wants a fresh session)
+  without a new member on the public `osdp_acu_sc_event_t`. Other
+  session-ending replies drop the in-flight command with neither
+  `reply_cb` nor `timeout_cb`. Callbacks may re-enter: osdp-acu-mock calls
+  `osdp_acu_start_sc_handshake` from its SESSION_LOST handler, so all slot
+  state is settled before either callback runs and nothing touches the
+  slot after (`acu/src/acu_sc.c::osdp_acu_internal_terminate_sc_on_nak`).
 
 ## Out of scope (do not introduce without explicit user approval)
 
