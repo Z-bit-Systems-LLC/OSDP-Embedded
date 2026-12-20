@@ -704,6 +704,156 @@ static void test_scs_15_with_tampered_mac_drops_silently(void)
     TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
 }
 
+/* ---- Link-level errors during Secure Channel (spec D.6) -----------------
+ *
+ * "In SC mode if the PD detects a link level error such as a CRC error it may
+ * either ignore the command and wait for the ACU to retransmit it or respond
+ * with an unencrypted NAK error code 0x01 on SQN zero to terminate the
+ * session." This PD answers. */
+
+/* Wrap a SCS_15 POLL at `sequence` with the ACU mirror, corrupt its CRC, and
+ * leave it as the PD's only pending input. */
+static void inject_corrupt_scs_15_poll(mock_transport_t *m,
+                                       osdp_sc_session_t *acu,
+                                       uint8_t sequence)
+{
+    osdp_frame_t cmd_template;
+    (void)memset(&cmd_template, 0, sizeof(cmd_template));
+    cmd_template.address    = 0x05;
+    cmd_template.integrity  = OSDP_INTEGRITY_CRC;
+    cmd_template.sequence   = sequence;
+    cmd_template.has_scb    = true;
+    cmd_template.scb_length = OSDP_SCB_MIN_LEN;
+    cmd_template.scb_type   = OSDP_SCS_15;
+    cmd_template.code       = OSDP_CMD_POLL;
+
+    uint8_t cmd_wire[64]; size_t cmd_wire_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_wrap_frame(sc_test_crypto_tiny_aes(), acu, &cmd_template,
+                           cmd_wire, sizeof(cmd_wire), &cmd_wire_len));
+    cmd_wire[cmd_wire_len - 1] ^= 0xFF;   /* corrupt the CRC MSB */
+
+    mock_reset_incoming(m);
+    (void)memcpy(m->incoming, cmd_wire, cmd_wire_len);
+    m->incoming_len = cmd_wire_len;
+}
+
+static void test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_sc(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, sc_app_handler, NULL);
+
+    osdp_sc_session_t acu;
+    perform_handshake(&pd, &m, /*selector*/ 1, &acu);
+
+    inject_corrupt_scs_15_poll(&m, &acu, /*sequence*/ 3);
+    osdp_pd_tick(&pd);
+
+    /* Unencrypted NAK 0x01 on SQN zero: no SCB, no MAC. */
+    osdp_frame_t reply;
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_TRUE(reply.reply);
+    TEST_ASSERT_FALSE(reply.has_scb);
+    TEST_ASSERT_EQUAL_UINT8(0, reply.sequence);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_size_t(1, reply.payload_len);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, reply.payload[0]);
+
+    /* The session is over on this side too. */
+    TEST_ASSERT_FALSE(osdp_pd_sc_established(&pd));
+
+    /* The ACU recovers by re-handshaking and resending: both work. */
+    mock_reset_incoming(&m);
+    m.outgoing_len = 0;
+    perform_handshake(&pd, &m, /*selector*/ 1, &acu);
+
+    osdp_frame_t cmd_template;
+    (void)memset(&cmd_template, 0, sizeof(cmd_template));
+    cmd_template.address    = 0x05;
+    cmd_template.integrity  = OSDP_INTEGRITY_CRC;
+    cmd_template.sequence   = 3;
+    cmd_template.has_scb    = true;
+    cmd_template.scb_length = OSDP_SCB_MIN_LEN;
+    cmd_template.scb_type   = OSDP_SCS_15;
+    cmd_template.code       = OSDP_CMD_POLL;
+    uint8_t cmd_wire[64]; size_t cmd_wire_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_wrap_frame(sc_test_crypto_tiny_aes(), &acu, &cmd_template,
+                           cmd_wire, sizeof(cmd_wire), &cmd_wire_len));
+    mock_reset_incoming(&m);
+    (void)memcpy(m.incoming, cmd_wire, cmd_wire_len);
+    m.incoming_len = cmd_wire_len;
+    osdp_pd_tick(&pd);
+
+    osdp_frame_t ack;
+    decode_first_outgoing(&m, &ack);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_SCS_16, ack.scb_type);
+    uint8_t plain[16]; size_t plain_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_unwrap_frame(sc_test_crypto_tiny_aes(), &acu, &ack,
+                             plain, sizeof(plain), &plain_len));
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, ack.code);
+}
+
+/* D.6 covers a session. Mid-handshake there is none to terminate: the NAK
+ * carries the command's own SQN, and the half-done handshake survives, so
+ * an ACU that resends the damaged osdp_SCRYPT still completes it. */
+static void test_bad_crc_mid_handshake_naks_on_command_sqn_and_keeps_handshake(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_sc(&pd, &m, &t);
+
+    /* CHLNG → CCRYPT. */
+    inject_sc_command(&m, OSDP_SCS_11, 1, OSDP_CMD_CHLNG,
+                      kRndA, sizeof(kRndA), 1);
+    osdp_pd_tick(&pd);
+    osdp_frame_t ccrypt;
+    decode_first_outgoing(&m, &ccrypt);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_CCRYPT, ccrypt.code);
+    uint8_t rnd_b[OSDP_SC_RND_LEN];
+    (void)memcpy(rnd_b, &ccrypt.payload[OSDP_SC_CUID_LEN], OSDP_SC_RND_LEN);
+
+    osdp_sc_session_keys_t keys;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_derive_session_keys(sc_test_crypto_tiny_aes(),
+                                    kSCBK, kRndA, &keys));
+    uint8_t server_crypto[OSDP_SC_CRYPTOGRAM_LEN];
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_server_cryptogram(sc_test_crypto_tiny_aes(),
+                                  keys.s_enc, kRndA, rnd_b, server_crypto));
+
+    /* SCRYPT arrives with a bad CRC. */
+    mock_reset_incoming(&m);
+    inject_sc_command(&m, OSDP_SCS_13, 1, OSDP_CMD_SCRYPT,
+                      server_crypto, sizeof(server_crypto), 2);
+    m.incoming[m.incoming_len - 1] ^= 0xFF;
+    m.outgoing_len = 0;
+    osdp_pd_tick(&pd);
+
+    osdp_frame_t nak;
+    decode_first_outgoing(&m, &nak);
+    TEST_ASSERT_FALSE(nak.has_scb);
+    TEST_ASSERT_EQUAL_UINT8(2, nak.sequence);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, nak.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, nak.payload[0]);
+
+    /* The resend, intact, completes the handshake. */
+    mock_reset_incoming(&m);
+    inject_sc_command(&m, OSDP_SCS_13, 1, OSDP_CMD_SCRYPT,
+                      server_crypto, sizeof(server_crypto), 2);
+    m.outgoing_len = 0;
+    osdp_pd_tick(&pd);
+    osdp_frame_t rmac_i;
+    decode_first_outgoing(&m, &rmac_i);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_RMAC_I, rmac_i.code);
+    TEST_ASSERT_TRUE(osdp_pd_sc_established(&pd));
+}
+
 /* ---- Regression: SQN-cache must compare bytes, not just SQN -------------
  *
  * Reproduces the failure observed against OSDP.Net's ACUConsole on
@@ -1795,6 +1945,8 @@ int main(void)
     RUN_TEST(test_scs_17_encrypted_round_trip);
     RUN_TEST(test_scs_15_unknown_command_yields_scs_18_nak);
     RUN_TEST(test_scs_15_with_tampered_mac_drops_silently);
+    RUN_TEST(test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session);
+    RUN_TEST(test_bad_crc_mid_handshake_naks_on_command_sqn_and_keeps_handshake);
     /* Regression: same-SQN-different-bytes must process fresh. */
     RUN_TEST(test_scs_15_different_cmd_same_sqn_processes_fresh);
     /* Regression: empty reply to SCS_17 cmd uses SCS_16, not SCS_18. */

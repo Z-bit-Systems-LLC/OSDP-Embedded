@@ -317,7 +317,10 @@ the handler only ever sees clean, plaintext commands. A frame that fails
 its CRC/checksum but is addressed to this PD is answered `NAK 0x01`
 (`OSDP_NAK_BAD_CHECK`) automatically — the ACU retransmits with the same
 sequence number — while bad-check frames for other addresses are dropped
-silently:
+silently. During a Secure Channel session the NAK instead goes out
+unencrypted on sequence number 0 and the PD ends the session (spec D.6),
+so the ACU re-handshakes and then resends the command; your handler never
+saw the damaged one:
 
 ```c
 osdp_status_t handler(void *user,
@@ -1129,6 +1132,14 @@ bool sc_up = osdp_pd_sc_established(&pd);
 > key (clear-only or install-only) stays permissive. You don't manage any of
 > this; `osdp_pd_sc_established()` simply flips to `false` when a session is
 > torn down this way.
+>
+> A command that arrives with a bad CRC or checksum ends the session too.
+> Spec D.6 gives a PD in a session two options: ignore the damaged command,
+> or answer an unencrypted `NAK 0x01` on sequence number 0, which ends the
+> session. This PD answers, so the ACU learns at once instead of waiting
+> out a reply timeout. A damaged `osdp_CHLNG` or `osdp_SCRYPT`, with no
+> session yet, is NAK'd on its own sequence number and the handshake in
+> progress is kept.
 
 ---
 
