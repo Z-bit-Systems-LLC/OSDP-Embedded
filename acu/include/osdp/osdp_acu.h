@@ -38,7 +38,10 @@ extern "C" {
  *   - Sequence number management per spec 5.9 Table 2: starts at 0
  *     for the first command on a fresh PD slot, then 1→2→3→1→…
  *     Successful reply advances; timeout retains the SQN so a retry
- *     re-uses it.
+ *     re-uses it. So does osdp_NAK 0x01 (bad check characters): the PD
+ *     received the command damaged and did not act on it, so the
+ *     resend goes out on the same SQN (spec 7.1, 5.8). The NAK still
+ *     reaches reply_cb — resending is the application's call.
  *   - Reply timeout = OSDP_ACU_REPLY_TIMEOUT_MS (200 ms, spec 5.7).
  *   - Per-PD online tracking: a PD is online while it has produced a
  *     reply within OSDP_ACU_OFFLINE_TIMEOUT_MS (8 s, spec 5.7).
@@ -70,10 +73,15 @@ extern "C" {
  *                   session.last_inbound_mac = Initial R-MAC,
  *                   transitions to ESTABLISHED, fires ESTABLISHED
  *     ⊕ on any failure: fires HANDSHAKE_FAILED, returns to IDLE
+ *   a plaintext osdp_NAK to CHLNG or SCRYPT (a PD holding another key,
+ *   one without Secure Channel, a command damaged on the wire)
+ *     ⊕ reaches reply_cb, then fires HANDSHAKE_FAILED, returns to IDLE
  *
  * CCRYPT and RMAC_I are consumed silently by the handshake state
  * machine — they never appear in the application's reply_cb. The
- * application only learns the outcome through sc_event_cb.
+ * application learns the outcome through sc_event_cb; a NAK that ends
+ * the handshake is the one handshake reply it also sees, so it can
+ * tell a refused key (0x06) from a damaged command (0x01).
  *
  * Once ESTABLISHED, every osdp_acu_send_command on that slot is
  * automatically wrapped — there is no per-command opt-out. Inbound
@@ -102,6 +110,15 @@ extern "C" {
  * timeout fires while the slot is mid-handshake (AWAITING_CCRYPT or
  * AWAITING_RMAC_I) the event is OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED
  * instead — there was nothing established to lose.
+ *
+ * When the reply that ends the session is an osdp_NAK answering the
+ * outstanding command — on its SQN or on SQN 0, which is how spec D.6
+ * has a PD refuse a command it received with a CRC error (NAK 0x01) or
+ * reset a session it no longer trusts (0x06) — that NAK reaches
+ * reply_cb, with the command it answers, BEFORE SESSION_LOST fires. The
+ * PD did not act on that command, so the application can send it again
+ * once it has re-handshaken. Any other session-ending reply is dropped,
+ * and the in-flight command with it: no reply_cb, no timeout_cb.
  *
  * ---- Deferred ----------------------------------------------------------
  *
@@ -264,11 +281,14 @@ typedef enum osdp_acu_sc_event_kind {
      * established and SCS_15..18 traffic is now permitted. */
     OSDP_ACU_SC_EVENT_ESTABLISHED = 0,
 
-    /* Handshake failed cryptographically. Either:
+    /* Handshake failed. Either:
      *   - the PD's Client Cryptogram in CCRYPT didn't match what we
      *     would compute from RND.A + RND.B + the chosen key, or
      *   - the PD's RMAC_I came back with the failure status byte
-     *     (sec_blk_data[0] == 0xFF), per spec D.1.3.4.
+     *     (sec_blk_data[0] == 0xFF), per spec D.1.3.4, or
+     *   - the PD answered CHLNG or SCRYPT with an osdp_NAK, which
+     *     reached reply_cb just before this event, or
+     *   - the PD went silent mid-handshake (see session-loss below).
      * The PD slot remains in the IDLE phase; the application may
      * retry by calling osdp_acu_start_sc_handshake again. */
     OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED,
@@ -279,7 +299,11 @@ typedef enum osdp_acu_sc_event_kind {
      *     (encryption synchronization lost), or
      *   - a non-BUSY plaintext reply arrives while the session is
      *     active ("any message sent without a SCB other than
-     *     osdp_BUSY terminates the session").
+     *     osdp_BUSY terminates the session"), or
+     *   - a reply arrives on SQN 0 (spec 5.9), or the PD goes silent
+     *     (see "Session-loss conditions" above).
+     * If the reply was an osdp_NAK to the outstanding command, it
+     * reached reply_cb just before this event.
      * The slot transitions back to IDLE; the application may
      * re-handshake by calling osdp_acu_start_sc_handshake again. */
     OSDP_ACU_SC_EVENT_SESSION_LOST,

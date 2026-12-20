@@ -1121,6 +1121,281 @@ static void test_offline_during_handshake_fires_handshake_failed(void)
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED, events.last.kind);
 }
 
+/* ---- A NAK that ends the session or the handshake --------------------- */
+
+/* Both captures plus the order the two callbacks ran in: 'R' for reply_cb,
+ * 'E' for sc_event_cb. When a NAK ends the channel the application must hear
+ * which command was refused before it hears the channel is gone. */
+typedef struct order_log {
+    reply_capture_t    replies;
+    sc_event_capture_t events;
+    char               order[8];
+    size_t             n;
+    /* Set by test: re-handshake from inside SESSION_LOST, as osdp-acu-mock
+     * does, and record what that returned. */
+    osdp_acu_t        *rehandshake_acu;
+    osdp_status_t      rehandshake_status;
+} order_log_t;
+
+static void log_reply(void *user, const osdp_acu_reply_event_t *e)
+{
+    order_log_t *l = (order_log_t *)user;
+    capture_reply(&l->replies, e);
+    if (l->n < sizeof(l->order)) l->order[l->n++] = 'R';
+}
+
+static void log_sc_event(void *user, const osdp_acu_sc_event_t *e)
+{
+    order_log_t *l = (order_log_t *)user;
+    capture_sc_event(&l->events, e);
+    if (l->n < sizeof(l->order)) l->order[l->n++] = 'E';
+    if (l->rehandshake_acu != NULL &&
+        e->kind == OSDP_ACU_SC_EVENT_SESSION_LOST) {
+        l->rehandshake_status = osdp_acu_start_sc_handshake(
+            l->rehandshake_acu, e->pd_address, /*use_default_key*/ false);
+    }
+}
+
+static void log_callbacks(osdp_acu_t *acu, order_log_t *log)
+{
+    osdp_acu_set_reply_handler(acu, log_reply, log);
+    osdp_acu_set_sc_event_handler(acu, log_sc_event, log);
+}
+
+/* Inject a plaintext (no SCB) osdp_NAK carrying `nak_code`. */
+static void inject_plain_nak(mock_transport_t *m, uint8_t sequence,
+                             uint8_t nak_code)
+{
+    osdp_frame_t f;
+    (void)memset(&f, 0, sizeof(f));
+    f.address     = PD_ADDRESS;
+    f.reply       = true;
+    f.sequence    = sequence;
+    f.integrity   = OSDP_INTEGRITY_CRC;
+    f.code        = OSDP_REPLY_NAK;
+    f.payload     = &nak_code;
+    f.payload_len = 1U;
+    uint8_t buf[32]; size_t built = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_frame_build(&f, buf, sizeof(buf), &built));
+    mock_reset_incoming(m);
+    (void)memcpy(m->incoming, buf, built);
+    m->incoming_len = built;
+}
+
+/* Establish SC, send osdp_CAP, and return the SQN it went out on. */
+static uint8_t establish_and_send_cap(osdp_acu_t *acu,
+                                      osdp_acu_pd_slot_t *slots,
+                                      osdp_acu_transport_t *t,
+                                      mock_transport_t *m,
+                                      order_log_t *log)
+{
+    sc_event_capture_t setup_events = {0};
+    reply_capture_t    setup_replies = {0};
+    osdp_sc_session_t  pd_session;
+    run_handshake_and_mirror_pd(acu, slots, t, m, &setup_events,
+                                &setup_replies, &pd_session);
+    log_callbacks(acu, log);
+    m->outgoing_len = 0;
+
+    static const uint8_t cap_payload = 0x00U;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(acu, PD_ADDRESS, OSDP_CMD_CAP, &cap_payload, 1));
+    osdp_frame_t sent;
+    decode_next_outgoing(m, &sent, NULL);
+    TEST_ASSERT_NOT_EQUAL(0, sent.sequence);
+    return sent.sequence;
+}
+
+/* Spec D.6: a PD that receives a command with a CRC error during a secure
+ * session may answer an unencrypted NAK 0x01 on SQN zero, ending the session.
+ * The PD did not act on the command, so the application has to learn which
+ * one to send again: the NAK reaches reply_cb with the command it answers,
+ * and only then does SESSION_LOST fire. */
+static void test_nak_on_sqn_zero_reaches_reply_cb_before_session_lost(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    order_log_t log = {0};
+    (void)establish_and_send_cap(&acu, slots, &t, &m, &log);
+
+    inject_plain_nak(&m, /*sequence*/ 0U, OSDP_NAK_BAD_CHECK);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, log.replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_CAP, log.replies.last_cmd_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, log.replies.last_reply_code);
+    TEST_ASSERT_EQUAL_size_t(1, log.replies.last_payload_len);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, log.replies.last_payload[0]);
+    TEST_ASSERT_EQUAL(1U, log.events.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, log.events.last.kind);
+    TEST_ASSERT_EQUAL_size_t(2, log.n);
+    TEST_ASSERT_EQUAL_MEMORY("RE", log.order, 2);
+
+    /* Session gone, PD still online, nothing left in flight. The next
+     * command restarts the sequence in the clear. */
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_sc_established(&acu, PD_ADDRESS));
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_online(&acu, PD_ADDRESS));
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&acu, PD_ADDRESS, OSDP_CMD_POLL, NULL, 0));
+    osdp_frame_t next;
+    decode_next_outgoing(&m, &next, NULL);
+    TEST_ASSERT_FALSE(next.has_scb);
+    TEST_ASSERT_EQUAL_UINT8(0, next.sequence);
+}
+
+/* A PD that predates D.6 answers the damaged command on the command's own
+ * SQN, in the clear. D.1.4 still ends the session, and the NAK still answers
+ * the command, so it is delivered the same way. */
+static void test_plain_nak_on_command_sqn_reaches_reply_cb_before_session_lost(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    order_log_t log = {0};
+    const uint8_t seq = establish_and_send_cap(&acu, slots, &t, &m, &log);
+
+    inject_plain_nak(&m, seq, OSDP_NAK_BAD_CHECK);
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, log.replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_CAP, log.replies.last_cmd_code);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, log.events.last.kind);
+    TEST_ASSERT_EQUAL_MEMORY("RE", log.order, 2);
+}
+
+/* osdp-acu-mock restarts the handshake from inside its SESSION_LOST handler.
+ * The slot must already be IDLE and idle by then, and nothing may touch it
+ * afterwards, or the restarted handshake is either refused or clobbered. */
+static void test_rehandshake_from_session_lost_after_a_nak_survives(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    order_log_t log = {0};
+    (void)establish_and_send_cap(&acu, slots, &t, &m, &log);
+    log.rehandshake_acu    = &acu;
+    log.rehandshake_status = OSDP_ERR_INVALID_ARG;
+
+    inject_plain_nak(&m, /*sequence*/ 0U, OSDP_NAK_ENCRYPTION_REQUIRED);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(OSDP_OK, log.rehandshake_status);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_AWAITING_CCRYPT, slots[0].sc_phase);
+    uint8_t rnd_a[OSDP_SC_RND_LEN];
+    uint8_t chlng_seq;
+    consume_chlng(&m, /*selector*/ 1U, rnd_a, &chlng_seq);
+    TEST_ASSERT_EQUAL_UINT8(0, chlng_seq);
+}
+
+/* A PD holding a different key refuses osdp_CHLNG (here NAK 0x06, as a PD
+ * keyed for full security does for SCBK-D). No CCRYPT is coming, so the
+ * handshake fails at once — the NAK reaches reply_cb so the application can
+ * see why, then HANDSHAKE_FAILED fires — instead of the slot sitting in
+ * AWAITING_CCRYPT with no event. */
+static void test_nak_to_chlng_fails_the_handshake(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t unused = {0};
+    order_log_t log = {0};
+    configure_acu_sc(&acu, slots, &t, &m, &unused, NULL);
+    log_callbacks(&acu, &log);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, /*default key*/ true));
+    uint8_t rnd_a[OSDP_SC_RND_LEN];
+    uint8_t chlng_seq;
+    consume_chlng(&m, /*selector*/ 0U, rnd_a, &chlng_seq);
+
+    inject_plain_nak(&m, chlng_seq, OSDP_NAK_ENCRYPTION_REQUIRED);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, log.replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_CHLNG, log.replies.last_cmd_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, log.replies.last_reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_ENCRYPTION_REQUIRED,
+                           log.replies.last_payload[0]);
+    TEST_ASSERT_EQUAL(1U, log.events.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED, log.events.last.kind);
+    TEST_ASSERT_EQUAL_MEMORY("RE", log.order, 2);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_IDLE, slots[0].sc_phase);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+
+    /* The application can try again straight away, e.g. with the other key. */
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, /*default key*/ false));
+}
+
+/* The same for osdp_SCRYPT, the second handshake command. */
+static void test_nak_to_scrypt_fails_the_handshake(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t unused = {0};
+    order_log_t log = {0};
+    configure_acu_sc(&acu, slots, &t, &m, &unused, NULL);
+    log_callbacks(&acu, &log);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, false));
+    uint8_t rnd_a[OSDP_SC_RND_LEN];
+    uint8_t chlng_seq;
+    consume_chlng(&m, 1U, rnd_a, &chlng_seq);
+    mock_reset_incoming(&m);
+    build_and_inject_ccrypt(&m, chlng_seq, 1U, kSCBK, rnd_a, NULL);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+    uint8_t server_crypto[OSDP_SC_CRYPTOGRAM_LEN];
+    uint8_t scrypt_seq;
+    consume_scrypt(&m, 1U, server_crypto, &scrypt_seq);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_AWAITING_RMAC_I, slots[0].sc_phase);
+
+    inject_plain_nak(&m, scrypt_seq, OSDP_NAK_BAD_CHECK);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, log.replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_SCRYPT, log.replies.last_cmd_code);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED, log.events.last.kind);
+    TEST_ASSERT_EQUAL_MEMORY("RE", log.order, 2);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_IDLE, slots[0].sc_phase);
+}
+
+/* After a handshake step times out the slot is still AWAITING_CCRYPT, and
+ * the application may carry on in the clear. A NAK to one of those plaintext
+ * commands is an ordinary reply, not a refusal of the handshake. */
+static void test_nak_to_a_plain_command_after_a_handshake_timeout_is_ordinary(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t unused = {0};
+    order_log_t log = {0};
+    configure_acu_sc(&acu, slots, &t, &m, &unused, NULL);
+    log_callbacks(&acu, &log);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, false));
+    m.now_ms = OSDP_ACU_REPLY_TIMEOUT_MS + 1U;
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_AWAITING_CCRYPT, slots[0].sc_phase);
+
+    m.outgoing_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&acu, PD_ADDRESS, OSDP_CMD_POLL, NULL, 0));
+    osdp_frame_t poll;
+    decode_next_outgoing(&m, &poll, NULL);
+    inject_plain_nak(&m, poll.sequence, OSDP_NAK_UNKNOWN_CMD);
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, log.replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_POLL, log.replies.last_cmd_code);
+    TEST_ASSERT_EQUAL(0U, log.events.call_count);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1146,5 +1421,13 @@ int main(void)
     RUN_TEST(test_sqn_zero_sc_reply_during_established_resets);
     RUN_TEST(test_offline_during_established_fires_session_lost);
     RUN_TEST(test_offline_during_handshake_fires_handshake_failed);
+
+    /* A NAK that ends the session or the handshake (spec D.6). */
+    RUN_TEST(test_nak_on_sqn_zero_reaches_reply_cb_before_session_lost);
+    RUN_TEST(test_plain_nak_on_command_sqn_reaches_reply_cb_before_session_lost);
+    RUN_TEST(test_rehandshake_from_session_lost_after_a_nak_survives);
+    RUN_TEST(test_nak_to_chlng_fails_the_handshake);
+    RUN_TEST(test_nak_to_scrypt_fails_the_handshake);
+    RUN_TEST(test_nak_to_a_plain_command_after_a_handshake_timeout_is_ordinary);
     return UNITY_END();
 }
