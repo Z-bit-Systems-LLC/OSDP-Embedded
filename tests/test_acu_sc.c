@@ -1396,6 +1396,158 @@ static void test_nak_to_a_plain_command_after_a_handshake_timeout_is_ordinary(vo
     TEST_ASSERT_EQUAL(0U, log.events.call_count);
 }
 
+/* ---- osdp_BUSY (spec 7.19) under Secure Channel ------------------------- */
+
+/* Inject osdp_BUSY as the spec has a PD send it: plaintext, SQN 0, no data. */
+static void inject_plain_busy(mock_transport_t *m)
+{
+    osdp_frame_t f;
+    (void)memset(&f, 0, sizeof(f));
+    f.address   = PD_ADDRESS;
+    f.reply     = true;
+    f.sequence  = 0U;
+    f.integrity = OSDP_INTEGRITY_CRC;
+    f.code      = OSDP_REPLY_BUSY;
+    uint8_t buf[32]; size_t built = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_frame_build(&f, buf, sizeof(buf), &built));
+    mock_reset_incoming(m);
+    (void)memcpy(m->incoming, buf, built);
+    m->incoming_len = built;
+}
+
+/* A BUSY during a session is plaintext on SQN 0, and the spec exempts it from
+ * both rules that would otherwise end the session: D.1.4 (plaintext) and 5.9
+ * (SQN zero, "except during osdp_BUSY"). The ACU met the SQN-zero check first
+ * and tore the session down. It must reach reply_cb and change nothing else —
+ * not the session, and not the MAC chain, so the resend is the command "in its
+ * original form" (7.19), byte for byte, and both ends still verify it. */
+static void test_busy_during_session_keeps_it_and_the_resend_is_identical(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t events = {0}; reply_capture_t replies = {0};
+    osdp_sc_session_t pd_session;
+    run_handshake_and_mirror_pd(&acu, slots, &t, &m, &events, &replies,
+                                &pd_session);
+    const unsigned int events_after_handshake = events.call_count;
+    replies.call_count = 0;
+
+    static const uint8_t cap_payload = 0x00U;
+    m.outgoing_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&acu, PD_ADDRESS, OSDP_CMD_CAP, &cap_payload, 1));
+    uint8_t first[MOCK_BUF_LEN];
+    const size_t first_len = m.outgoing_len;
+    (void)memcpy(first, m.outgoing, first_len);
+
+    /* The PD reads the command, then answers BUSY outside the channel. */
+    uint8_t plain[16]; size_t plain_len = 0;
+    uint8_t seq, scb_type, code, cmd_mac[OSDP_SC_MAC_LEN];
+    mock_pd_consume_sc_command(&m, &pd_session, plain, sizeof(plain),
+                               &plain_len, &seq, &scb_type, &code, cmd_mac);
+    TEST_ASSERT_NOT_EQUAL(0, seq);
+    inject_plain_busy(&m);
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_BUSY, replies.last_reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_CAP, replies.last_cmd_code);
+    TEST_ASSERT_EQUAL(events_after_handshake, events.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc_established(&acu, PD_ADDRESS));
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+
+    /* The resend is the original command. */
+    m.outgoing_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&acu, PD_ADDRESS, OSDP_CMD_CAP, &cap_payload, 1));
+    TEST_ASSERT_EQUAL_size_t(first_len, m.outgoing_len);
+    TEST_ASSERT_EQUAL_MEMORY(first, m.outgoing, first_len);
+
+    /* The PD's chain is where the BUSY left it: it verifies the resend, and
+     * the ACU verifies its secured answer. */
+    mock_pd_consume_sc_command(&m, &pd_session, plain, sizeof(plain),
+                               &plain_len, &seq, &scb_type, &code, cmd_mac);
+    mock_reset_incoming(&m);
+    mock_pd_inject_sc_reply(&m, &pd_session, seq, OSDP_REPLY_ACK, OSDP_SCS_16,
+                            NULL, 0, cmd_mac);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL(2U, replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, replies.last_reply_code);
+    TEST_ASSERT_EQUAL(events_after_handshake, events.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc_established(&acu, PD_ADDRESS));
+}
+
+/* A BUSY with no command outstanding answers nothing. Its SQN 0 is not the
+ * reset 5.9 would otherwise read into it, so the session survives. */
+static void test_stray_busy_during_session_does_not_reset_it(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t events = {0}; reply_capture_t replies = {0};
+    osdp_sc_session_t pd_session;
+    run_handshake_and_mirror_pd(&acu, slots, &t, &m, &events, &replies,
+                                &pd_session);
+    const unsigned int events_after_handshake = events.call_count;
+    replies.call_count = 0;
+
+    inject_plain_busy(&m);
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(0U, replies.call_count);
+    TEST_ASSERT_EQUAL(events_after_handshake, events.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc_established(&acu, PD_ADDRESS));
+}
+
+/* A BUSY to osdp_CHLNG leaves the handshake as a timeout would: still
+ * AWAITING_CCRYPT, no event, the BUSY in reply_cb. The PD never took the
+ * CHLNG, so restarting the handshake resends it on the same SQN — the ACU
+ * used to advance past it — and that handshake completes. */
+static void test_busy_to_chlng_leaves_the_handshake_to_be_restarted(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t events = {0}; reply_capture_t replies = {0};
+    configure_acu_sc(&acu, slots, &t, &m, &events, &replies);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, false));
+    uint8_t rnd_a[OSDP_SC_RND_LEN];
+    uint8_t chlng_seq;
+    consume_chlng(&m, 1U, rnd_a, &chlng_seq);
+
+    inject_plain_busy(&m);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_EQUAL(1U, replies.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_BUSY, replies.last_reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_CHLNG, replies.last_cmd_code);
+    TEST_ASSERT_EQUAL(0U, events.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_AWAITING_CCRYPT, slots[0].sc_phase);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, false));
+    uint8_t resent_seq;
+    consume_chlng(&m, 1U, rnd_a, &resent_seq);
+    TEST_ASSERT_EQUAL_UINT8(chlng_seq, resent_seq);
+
+    mock_reset_incoming(&m);
+    build_and_inject_ccrypt(&m, resent_seq, 1U, kSCBK, rnd_a, NULL);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+    uint8_t server_crypto[OSDP_SC_CRYPTOGRAM_LEN];
+    uint8_t scrypt_seq;
+    consume_scrypt(&m, 1U, server_crypto, &scrypt_seq);
+    mock_reset_incoming(&m);
+    build_and_inject_rmac_i(&m, scrypt_seq, 0x01U, kSCBK, rnd_a, server_crypto);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc_established(&acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_ESTABLISHED, events.last.kind);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1429,5 +1581,9 @@ int main(void)
     RUN_TEST(test_nak_to_chlng_fails_the_handshake);
     RUN_TEST(test_nak_to_scrypt_fails_the_handshake);
     RUN_TEST(test_nak_to_a_plain_command_after_a_handshake_timeout_is_ordinary);
+    /* osdp_BUSY (spec 7.19). */
+    RUN_TEST(test_busy_during_session_keeps_it_and_the_resend_is_identical);
+    RUN_TEST(test_stray_busy_during_session_does_not_reset_it);
+    RUN_TEST(test_busy_to_chlng_leaves_the_handshake_to_be_restarted);
     return UNITY_END();
 }

@@ -64,6 +64,18 @@ static bool is_bad_check_nak(uint8_t        reply_code,
            payload_len >= 1U && payload[0] == OSDP_NAK_BAD_CHECK;
 }
 
+/* True for a reply that says the PD has not acted on the command, so it is
+ * still the one outstanding and is resent on the same SQN: osdp_NAK 0x01,
+ * or osdp_BUSY (spec 5.4: the ACU may "re-send the same command as it would
+ * if the command delivery timed out"). */
+static bool command_left_unprocessed(uint8_t        reply_code,
+                                     const uint8_t *payload,
+                                     size_t         payload_len)
+{
+    return reply_code == OSDP_REPLY_BUSY ||
+           is_bad_check_nak(reply_code, payload, payload_len);
+}
+
 /* ---- Reader LED bank ---------------------------------------------------*/
 
 /* Find the bank slot tracking (pd_address, reader_no, led_no), claiming a
@@ -222,13 +234,15 @@ void osdp_acu_internal_deliver_reply(osdp_acu_t           *acu,
     const uint8_t cmd_code = slot->pending_code;
     slot->waiting   = false;
     /* A reply acknowledges the command, so the next one takes the next SQN
-     * (spec 5.9 Table 2) — except osdp_NAK 0x01. That NAK says the PD got
-     * the command damaged and never acted on it, and the resend goes out on
-     * the SAME SQN (spec 7.1; 5.8 retries it as it would a timeout). Moving
-     * on would tell the PD its last reply was received and ask it to treat
-     * the resend as a new command, which a PD policing the sequence answers
-     * with NAK 0x04. */
-    slot->next_seq  = is_bad_check_nak(frame->code, payload, payload_len)
+     * (spec 5.9 Table 2) — except osdp_NAK 0x01 and osdp_BUSY. Both say the
+     * PD never acted on the command (damaged on the wire; no resource free
+     * to take it), and the resend goes out on the SAME SQN, as after a
+     * timeout (spec 7.1 and 5.8 for the NAK, 5.4 for BUSY). Moving on would
+     * tell the PD its last reply was received and ask it to treat the resend
+     * as a new command, which a PD policing the sequence answers with
+     * NAK 0x04. */
+    slot->next_seq  = command_left_unprocessed(frame->code, payload,
+                                               payload_len)
                           ? slot->pending_seq
                           : advance_sqn(slot->pending_seq);
 
@@ -249,6 +263,33 @@ static void process_reply(osdp_acu_t *acu, const osdp_frame_t *frame)
     /* Reply must be addressed to a registered PD. */
     osdp_acu_pd_slot_t *slot = find_slot_by_address(acu, frame->address);
     if (slot == NULL) {
+        return;
+    }
+
+    /* osdp_BUSY (spec 7.19): the PD could not take the command yet. It is
+     * handled ahead of the SQN-zero and plaintext checks below because it
+     * meets both — and is exempt from both:
+     *
+     *   - "The sequence number of this reply will always be set to 0", and
+     *     5.9 reads SQN zero as a reset request "except during osdp_BUSY".
+     *     Matching it against pending_seq instead would drop every BUSY to a
+     *     command on SQN 1..3, leaving the application a reply timeout.
+     *   - It is sent "outside the secure channel and should not influence
+     *     the secured messages that are sent before or after", and D.1.4
+     *     lets it through unsecured. So no phase of the handshake or the
+     *     session changes, and the MAC chain is untouched: a resend on the
+     *     kept SQN wraps to the same bytes, the command "in its original
+     *     form" that 7.19 asks the ACU to repeat.
+     *
+     * The command's own SQN is also accepted, from a PD that echoes it. A BUSY
+     * when nothing is outstanding answers nothing and is dropped — not
+     * treated as the reset an SQN-zero reply would otherwise be. */
+    if (frame->code == OSDP_REPLY_BUSY) {
+        if (slot->waiting &&
+            (frame->sequence == 0U || frame->sequence == slot->pending_seq)) {
+            osdp_acu_internal_deliver_reply(acu, slot, frame, frame->payload,
+                                            frame->payload_len);
+        }
         return;
     }
 
@@ -284,10 +325,8 @@ static void process_reply(osdp_acu_t *acu, const osdp_frame_t *frame)
     /* Spec D.1.4: once the secure channel is established, a non-BUSY
      * plaintext reply terminates the session. The PD is misbehaving
      * (or the session got out of sync); reset and let the application
-     * re-handshake. BUSY (0x79) is exempted by the spec because the
-     * PD signals "I can't reply right now" without exiting SC. */
-    if (slot->sc_phase == OSDP_ACU_SC_ESTABLISHED &&
-        frame->code != OSDP_REPLY_BUSY) {
+     * re-handshake. BUSY, the exemption, was handled above. */
+    if (slot->sc_phase == OSDP_ACU_SC_ESTABLISHED) {
         if (nak_to_pending) {
             osdp_acu_internal_terminate_sc_on_nak(acu, slot, frame);
         } else {

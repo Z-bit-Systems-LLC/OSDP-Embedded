@@ -42,6 +42,16 @@ extern "C" {
  *     received the command damaged and did not act on it, so the
  *     resend goes out on the same SQN (spec 7.1, 5.8). The NAK still
  *     reaches reply_cb — resending is the application's call.
+ *   - osdp_BUSY (spec 7.19) likewise retains the SQN: the PD had no
+ *     resource free to take the command. It reaches reply_cb with
+ *     reply_code OSDP_REPLY_BUSY and the command it answers; resend that
+ *     command until the PD answers otherwise (7.19), or abandon it. A
+ *     BUSY always carries SQN 0 and is never read as a reset, and under
+ *     Secure Channel it is plaintext and changes nothing: the session and
+ *     any handshake in progress carry on, and the resent command wraps to
+ *     the same bytes. A BUSY to osdp_CHLNG or osdp_SCRYPT leaves the
+ *     handshake waiting, as a timeout would; restart it with
+ *     osdp_acu_start_sc_handshake.
  *   - Reply timeout = OSDP_ACU_REPLY_TIMEOUT_MS (200 ms, spec 5.7).
  *   - Per-PD online tracking: a PD is online while it has produced a
  *     reply within OSDP_ACU_OFFLINE_TIMEOUT_MS (8 s, spec 5.7).
@@ -99,9 +109,10 @@ extern "C" {
  *   • A non-BUSY plaintext reply arrives during ESTABLISHED (D.1.4:
  *     "any message sent without a SCB other than osdp_BUSY terminates
  *     the session").
- *   • A reply arrives with sequence number 0 during ESTABLISHED (5.9:
- *     "a PD may respond with SQN zero to indicate the ACU shall reset
- *     the sequence including clearing any secure channel session").
+ *   • A reply other than osdp_BUSY arrives with sequence number 0 during
+ *     ESTABLISHED (5.9: "Except during osdp_BUSY, a PD may respond with
+ *     SQN zero to indicate the ACU shall reset the sequence including
+ *     clearing any secure channel session").
  *   • The PD goes silent for OSDP_ACU_OFFLINE_TIMEOUT_MS (5.7).
  *     Encryption synchronization can't be assumed across multi-second
  *     silence.
@@ -307,8 +318,8 @@ typedef enum osdp_acu_sc_event_kind {
      *   - a non-BUSY plaintext reply arrives while the session is
      *     active ("any message sent without a SCB other than
      *     osdp_BUSY terminates the session"), or
-     *   - a reply arrives on SQN 0 (spec 5.9), or the PD goes silent
-     *     (see "Session-loss conditions" above).
+     *   - a reply other than osdp_BUSY arrives on SQN 0 (spec 5.9), or
+     *     the PD goes silent (see "Session-loss conditions" above).
      * If the reply was an osdp_NAK to the outstanding command, it
      * reached reply_cb just before this event.
      * The slot transitions back to IDLE; the application may

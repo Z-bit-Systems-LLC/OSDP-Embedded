@@ -71,8 +71,8 @@ void osdp_acu_internal_handle_sc_reply(osdp_acu_t          *acu,
 
 /* Shared between the plaintext and SC-unwrapped reply paths in acu.c
  * and acu_sc.c. Mark the PD online, advance the slot's SQN past the
- * just-replied command (except after osdp_NAK 0x01, whose resend reuses
- * the SQN), and fire reply_cb with the supplied
+ * just-replied command (except after osdp_NAK 0x01 or osdp_BUSY, whose
+ * resend reuses the SQN), and fire reply_cb with the supplied
  * (plaintext) payload bytes. The caller has already validated SQN
  * and any MAC/payload-decryption upstream. */
 void osdp_acu_internal_deliver_reply(osdp_acu_t          *acu,

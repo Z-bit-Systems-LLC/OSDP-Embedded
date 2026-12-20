@@ -676,17 +676,30 @@ that aren't explicit in the spec:
   command's SQN and the handshake survives — a corrupted CHLNG/SCRYPT is
   just resent. Implemented in `pd/src/pd.c::reject_bad_check`, called from
   `osdp_pd_tick`.
-- **The ACU resends after `osdp_NAK 0x01` on the same SQN**, exactly as
-  after a timeout (spec 7.1 / 5.8): the PD never processed the damaged
-  command, so it is still the one outstanding. Every other reply,
-  including other NAKs, advances the SQN.
+- **The ACU resends after `osdp_NAK 0x01` or `osdp_BUSY` on the same
+  SQN**, exactly as after a timeout (spec 7.1 / 5.8 for the NAK, 5.4 for
+  BUSY): the PD never processed the command, so it is still the one
+  outstanding. Every other reply, including other NAKs, advances the SQN.
   `acu/src/acu.c::osdp_acu_internal_deliver_reply`.
+- **The ACU side of `osdp_BUSY`** (`acu/src/acu.c::process_reply`, ahead
+  of every other check). BUSY always arrives on SQN 0, so it is matched
+  to the outstanding command by being BUSY, not by its SQN — matching on
+  SQN dropped every BUSY to a command on SQN 1..3, and the app saw a
+  reply timeout. It is exempt from both session-ending rules it would
+  otherwise trip (5.9 SQN zero, "except during osdp_BUSY"; D.1.4
+  plaintext), and it changes no SC phase and no MAC chain state. So a
+  resend on the kept SQN wraps to the identical bytes: the command "in
+  its original form" that 7.19 asks for. It reaches `reply_cb` as
+  `OSDP_REPLY_BUSY`; resending is the application's call, since the ACU
+  does not auto-retry anything. A BUSY with nothing outstanding is
+  dropped.
 - **ACU session-loss conditions** (any one terminates the SC session,
   fires `OSDP_ACU_SC_EVENT_SESSION_LOST` or `_HANDSHAKE_FAILED`, and
   resets the slot to IDLE; the application can re-handshake at will):
   - MAC verification fails on an inbound SCS_16/18 (D.1.4).
   - A non-BUSY plaintext reply arrives during ESTABLISHED (D.1.4).
-  - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal).
+  - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal) —
+    any reply but `osdp_BUSY`, whose SQN is always 0.
   - The PD goes silent for `OSDP_ACU_OFFLINE_TIMEOUT_MS` (5.7).
   - During the handshake itself: bad Client Cryptogram in CCRYPT, or
     `sec_blk_data[0] == 0xFF` in RMAC_I, or a plaintext `osdp_NAK` to
