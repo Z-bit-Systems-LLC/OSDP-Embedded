@@ -365,6 +365,72 @@ static void test_repairing_is_allowed_by_default(void)
     TEST_ASSERT_EQUAL_MEMORY(second, pd.osdp3.scbk, OSDP3_KEY_LEN);
 }
 
+/* An ACU that gives up after Message 2 — it does not trust this PD, say, or it
+ * timed out — tells the PD nothing. Its next attempt opens with a Message 1,
+ * which must start over rather than be judged as the Message 3 still due. */
+static void restart_acu(void)
+{
+    osdp_pair_local_t acu_local = { acu_cert, acu_cert_len };
+    osdp_pair_trust_t acu_trust = { .ca_pubkey = ca_ctx.dsa_pk };
+    osdp_pair_acu_init(&acu, &acu_crypto, &acu_local, &acu_trust);
+}
+
+static void start_and_abandon(size_t polls)
+{
+    static uint8_t msg1[8192];
+    size_t n1 = 0, plen = 0;
+    uint8_t code, pay[OSDP_FRAME_MAX_LEN];
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_pair_acu_create_msg1(&acu, msg1, sizeof(msg1), &n1));
+    acu_send_message(msg1, n1, &code, pay, sizeof(pay), &plen);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
+    for (size_t i = 0; i < polls; i++) {
+        send_cmd(OSDP_CMD_POLL, NULL, 0, &code, pay, sizeof(pay), &plen);
+        TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PAIRR, code);
+    }
+    restart_acu();
+}
+
+static void test_retry_after_abandoning_a_received_msg2(void)
+{
+    static uint8_t msg1[8192], msg2[8192];
+    size_t n1 = 0, plen = 0;
+    uint8_t code, pay[OSDP_FRAME_MAX_LEN], scbk[OSDP_PAIR_SCBK_LEN];
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_pair_acu_create_msg1(&acu, msg1, sizeof(msg1), &n1));
+    acu_send_message(msg1, n1, &code, pay, sizeof(pay), &plen);
+    (void)acu_recv_message(msg2, sizeof(msg2));
+    restart_acu();
+
+    run_pairing(scbk);
+    TEST_ASSERT_EQUAL_MEMORY(scbk, pd.osdp3.scbk, OSDP3_KEY_LEN);
+}
+
+/* Abandoned part-way through delivery: the leftover fragments must not answer
+ * polls that arrive between the new Message 1's fragments. */
+static void test_retry_drops_an_undelivered_msg2(void)
+{
+    uint8_t code, pay[OSDP_FRAME_MAX_LEN], scbk[OSDP_PAIR_SCBK_LEN];
+    size_t plen = 0;
+    start_and_abandon(3);
+
+    static const uint8_t part[10] = { OSDP_PAIR_MSG_TYPE_1 };
+    const osdp_mp_fragment_t frag = {
+        .total_size = 100, .offset = 0, .data = part, .frag_len = sizeof(part),
+    };
+    uint8_t fbuf[OSDP_MP_HEADER_BYTES + sizeof(part)];
+    size_t  flen = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_mp_fragment_build(&frag, fbuf, sizeof(fbuf), &flen));
+    send_cmd(OSDP_CMD_PAIR, fbuf, flen, &code, pay, sizeof(pay), &plen);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
+    send_cmd(OSDP_CMD_POLL, NULL, 0, &code, pay, sizeof(pay), &plen);
+    TEST_ASSERT_NOT_EQUAL(OSDP_REPLY_PAIRR, code);
+
+    run_pairing(scbk);
+    TEST_ASSERT_EQUAL_MEMORY(scbk, pd.osdp3.scbk, OSDP3_KEY_LEN);
+}
+
 /* With the policy set, an already-keyed PD answers POLICY (0x03) and keeps the
  * key it has. The benchmark depends on the permissive default, so this is the
  * behaviour that has to be asked for explicitly. */
@@ -460,6 +526,8 @@ int main(void)
     RUN_TEST(test_pd_completes_pairing_and_applies_scbk);
     RUN_TEST(test_msg2_fragments_follow_the_acu_declared_size);
     RUN_TEST(test_repairing_is_allowed_by_default);
+    RUN_TEST(test_retry_after_abandoning_a_received_msg2);
+    RUN_TEST(test_retry_drops_an_undelivered_msg2);
     RUN_TEST(test_deny_repair_rejects_an_already_keyed_pd);
     RUN_TEST(test_deny_repair_still_allows_the_first_pairing);
     RUN_TEST(test_untrusted_acu_is_rejected_as_auth_failure);

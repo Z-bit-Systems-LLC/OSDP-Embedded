@@ -253,6 +253,7 @@ static size_t pair_handle(struct osdp_pd *pd, const osdp_frame_t *cmd)
     /* osdp_PAIR: accumulate one inbound fragment. */
     p->last_activity_ms = pair_now_ms(pd);
     p->active           = true;
+    p->delivering       = false;   /* a new message ends any reply still queued */
 
     osdp_mp_fragment_t frag;
     if (osdp_mp_fragment_decode(cmd->payload, cmd->payload_len, &frag)
@@ -277,11 +278,14 @@ static size_t pair_handle(struct osdp_pd *pd, const osdp_frame_t *cmd)
         return emit_ack(pd, cmd);
     }
 
-    /* Route the completed message by handshake state. `msg` aliases the
-     * reassembly buffer, which reset() leaves intact. */
+    /* Route the completed message. A Message 1 always starts over: the ACU
+     * abandons an exchange without telling the PD, so one can arrive while a
+     * Message 3 is still expected. `msg` aliases the reassembly buffer, which
+     * reset() leaves intact. */
     const uint8_t *msg     = p->reasm.buf;
     const size_t   msg_len = p->reasm.total;
-    if (p->session.state == OSDP_PAIR_PD_AWAIT_MSG3) {
+    if (p->session.state == OSDP_PAIR_PD_AWAIT_MSG3
+        && !(msg_len > 0U && msg[0] == OSDP_PAIR_MSG_TYPE_1)) {
         return handle_msg3(pd, p, cmd, msg, msg_len);
     }
     return handle_msg1(pd, p, cmd, msg, msg_len);
