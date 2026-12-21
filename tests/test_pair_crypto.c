@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Z-bit Systems, LLC
 
 /* Phase 1 crypto KATs for OSDP 3 pairing, over the PQClean-backed test
- * HAL: SHA-256 / HKDF standard vectors, C509 thumbprint + signature verify,
+ * HAL: SHA-256 / HKDF standard vectors, X.509 thumbprint + signature verify,
  * KEM round trip, and fixed-seed ML-KEM/ML-DSA public-key cross-checks
  * against the OSDP.Net reference constants. */
 
@@ -138,58 +138,30 @@ static void test_kem_round_trip(void)
     TEST_ASSERT_EQUAL_MEMORY(ss_pd, ss_acu, OSDP_MLKEM_SS_LEN);
 }
 
-/* ---- C509 thumbprint + signature verify --------------------------------- */
+/* ---- X.509 thumbprint + signature verify --------------------------------- */
 
 /* Build a self-signed cert into `buf`; return its encoded length. */
 static size_t build_self_signed(uint8_t *buf, size_t cap)
 {
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_pair_pqclean_gen_dsa(&s_ctx));
 
-    static const uint8_t serial[OSDP_C509_SERIAL_LEN] = {
-        1, 2, 3, 4, 5, 6, 7, 8,
-    };
-    osdp_c509_cert_t cert = {
-        .version            = OSDP_C509_VERSION,
+    static const uint8_t serial[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    const osdp_x509_cert_t cert = {
         .serial             = serial,
         .serial_len         = sizeof(serial),
-        .issuer             = OSDP_C509_SELF_ISSUER,
-        .issuer_len         = strlen(OSDP_C509_SELF_ISSUER),
-        .not_before         = 1700000000ULL,
-        .not_after          = 2000000000ULL,
+        .not_before         = 1700000000,
+        .not_after          = 2000000000,
         .manufacturer       = "Z-bit Systems",
         .manufacturer_len   = 13,
         .model              = "R1",
         .model_len          = 2,
         .subject_serial     = "SN-42",
         .subject_serial_len = 5,
-        .public_key_alg     = OSDP_C509_ALG_MLDSA44,
         .public_key         = s_ctx.dsa_pk,
         .public_key_len     = OSDP_MLDSA44_PK_LEN,
-        .signature_alg      = OSDP_C509_ALG_MLDSA44,
-        .signature          = NULL,
-        .signature_len      = 0,
     };
-
-    /* Sign "OSDP-C509-v1" || TBS with the subject key. */
-    uint8_t tbs[OSDP_C509_TBS_MAX];
-    size_t  tbs_n = 0;
-    TEST_ASSERT_EQUAL(OSDP_OK,
-        osdp_c509_encode_tbs(&cert, tbs, sizeof(tbs), &tbs_n));
-
-    static const char dom[] = OSDP_C509_SIG_DOMAIN;
-    const size_t dom_len = sizeof(dom) - 1;
-    uint8_t signed_msg[sizeof(dom) - 1 + OSDP_C509_TBS_MAX];
-    (void)memcpy(signed_msg, dom, dom_len);
-    (void)memcpy(&signed_msg[dom_len], tbs, tbs_n);
-
-    static uint8_t sig[OSDP_MLDSA44_SIG_LEN];
-    TEST_ASSERT_EQUAL(OSDP_OK,
-        s_crypto.ml_dsa44_sign(s_crypto.user, signed_msg, dom_len + tbs_n, sig));
-    cert.signature     = sig;
-    cert.signature_len = sizeof(sig);
-
     size_t n = 0;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_encode(&cert, buf, cap, &n));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_x509_issue(&s_crypto, &cert, buf, cap, &n));
     return n;
 }
 
@@ -199,7 +171,7 @@ static void test_cert_thumbprint_matches_sha256(void)
     const size_t n = build_self_signed(buf, sizeof(buf));
 
     uint8_t tp[32], direct[32];
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_thumbprint(&s_crypto, buf, n, tp));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_x509_thumbprint(&s_crypto, buf, n, tp));
     TEST_ASSERT_EQUAL(OSDP_OK, s_crypto.sha256(s_crypto.user, buf, n, direct));
     TEST_ASSERT_EQUAL_MEMORY(direct, tp, 32);
 }
@@ -209,10 +181,10 @@ static void test_cert_verify_self_signed(void)
     static uint8_t buf[8192];
     const size_t n = build_self_signed(buf, sizeof(buf));
 
-    osdp_c509_cert_t got;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_decode(buf, n, &got));
+    osdp_x509_cert_t got;
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_x509_decode(buf, n, &got));
     /* A self-signed cert verifies under its own public key. */
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_verify(&s_crypto, &got, got.public_key));
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_x509_verify(&s_crypto, &got, got.public_key));
 }
 
 static void test_cert_verify_rejects_tamper(void)
@@ -220,15 +192,15 @@ static void test_cert_verify_rejects_tamper(void)
     static uint8_t buf[8192];
     const size_t n = build_self_signed(buf, sizeof(buf));
 
-    osdp_c509_cert_t got;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_decode(buf, n, &got));
+    osdp_x509_cert_t got;
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_x509_decode(buf, n, &got));
 
     /* Flip one bit inside the public key (part of the signed TBS). Structure
      * stays valid; the signature must no longer verify. */
     uint8_t *pk = (uint8_t *)(uintptr_t)got.public_key;
     pk[0] ^= 0x01;
     TEST_ASSERT_NOT_EQUAL(OSDP_OK,
-        osdp_c509_verify(&s_crypto, &got, got.public_key));
+        osdp_x509_verify(&s_crypto, &got, got.public_key));
 }
 
 /* ---- Key schedule (fixed vectors from OSDP.Net PairingKeyScheduleTest) --- */

@@ -45,7 +45,7 @@ add_executable(test_pair_cbor test_pair_cbor.c)
 target_link_libraries(test_pair_cbor PRIVATE osdp_pair unity)
 add_test(NAME test_pair_cbor COMMAND test_pair_cbor)
 
-# OSDP 3 asymmetric pairing — Phase 1 C509 cert encode/decode (structure only,
+# OSDP 3 asymmetric pairing — X.509 cert encode/decode (structure only,
 # no crypto). Thumbprint/verify KATs land with the crypto backend.
 add_executable(test_pair_cert test_pair_cert.c)
 target_link_libraries(test_pair_cert PRIVATE osdp_pair unity)
@@ -63,9 +63,9 @@ add_test(NAME test_pair_messages COMMAND test_pair_messages)
 add_library(pair_test_crypto INTERFACE)
 target_link_libraries(pair_test_crypto INTERFACE osdp_port_pair_pqclean_kat)
 
-# Cross-implementation vector: a certificate OSDP.Net actually emitted,
-# decoded and verified against the demo CA regenerated from the published
-# seed. Needs the KAT backend for that seed.
+# Certificates against other implementations: byte-identical to the ones whose
+# fingerprints OSDP.Net publishes, and one that OpenSSL issued. Needs the
+# KAT backend for the published demo CA seed.
 add_executable(test_pair_interop test_pair_interop.c)
 target_link_libraries(test_pair_interop PRIVATE pair_test_crypto unity)
 target_include_directories(test_pair_interop PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

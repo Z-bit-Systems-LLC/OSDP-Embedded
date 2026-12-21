@@ -503,9 +503,9 @@ schedule, memory budget, and test vectors: **[pairing-design.md](pairing-design.
 Mirrors OSDP.Net `feature/osdp3` (`src/OSDP.Net/Pairing/`,
 `docs/pairing-overview.md`) byte-for-byte — an EDHOC-style mutual-auth key
 agreement over **ML-KEM-768** (KEM) + **ML-DSA-44** (deterministic
-signatures + a compact C509 CBOR cert PKI) + **HKDF/HMAC/SHA-256**. Rides
+signatures + X.509 device certificates, RFC 9881) + **HKDF/HMAC/SHA-256**. Rides
 two cleartext commands, osdp_PAIR (`0xB0`) / osdp_PAIRR (`0x8A`), fragmented
-over CRAUTH-style 2-byte multipart framing (4 messages, ~5.3/7.7/2.5 KB +
+over CRAUTH-style 2-byte multipart framing (4 messages, ~5.2/7.6/2.5 KB +
 60 B).
 
 Locked decisions (2026-07-05):
@@ -539,12 +539,13 @@ Locked decisions (2026-07-05):
   plus short-header / size-mismatch / overrun / gap / bad-total /
   buffer-too-small / idempotent-retransmit / offset-0-restart negatives.
   Whole C suite 31/31 green.
-- ☑ **Phase 1: Crypto HAL + CBOR + C509.** `osdp_pair_crypto.h` (pluggable
+- ☑ **Phase 1: Crypto HAL + CBOR + certificates.** `osdp_pair_crypto.h` (pluggable
   ML-KEM-768/ML-DSA-44/SHA-256/HMAC/HKDF contract), `osdp_cbor.h`/`cbor.c`
-  (canonical CBOR, 12 tests), `cert.c` (C509 encode/decode/thumbprint/verify,
-  9 structural tests). Vendored PQClean test backend (`vendor/pqclean/`,
+  (canonical CBOR, 12 tests), `cert.c` (certificate encode/decode/thumbprint/
+  verify; X.509 DER since 2026-12-21, replacing a CBOR format, 22 structural
+  tests). Vendored PQClean test backend (`vendor/pqclean/`,
   `tests/pair_test_crypto.c`) drives 8 crypto KATs: SHA-256 + HKDF RFC-5869
-  vectors, KEM round trip, C509 thumbprint + self-signed verify + tamper-
+  vectors, KEM round trip, certificate thumbprint + self-signed verify + tamper-
   reject, and **fixed-seed ML-DSA-44 demo-CA + ML-KEM-768 public-key hashes
   that match OSDP.Net's published constants byte-for-byte** (PQClean ↔
   BouncyCastle crypto interop confirmed). Whole C suite green.

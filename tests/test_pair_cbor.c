@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Z-bit Systems, LLC
 
 /* Phase 1 tests for the canonical-CBOR codec used by OSDP 3 pairing
- * (C509 certificates + the pairing message bodies). No crypto involved. */
+ * (the pairing message bodies). No crypto involved. */
 
 #include "osdp/osdp_cbor.h"
 #include "unity.h"
@@ -128,7 +128,7 @@ static void test_empty_bstr(void)
 }
 
 /* ========================================================================
- * Composite structure — a C509-TBS-shaped nested array
+ * Composite structure — a nested array of mixed types
  * ====================================================================== */
 
 static void test_composite_nested_array(void)

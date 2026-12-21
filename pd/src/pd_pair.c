@@ -13,7 +13,7 @@
 
 /* Outbound fragment payload for osdp_PAIRR replies.
  *
- * Message 2 is ~7.7 KB delivered one fragment per POLL, so this number sets
+ * Message 2 is ~7.6 KB delivered one fragment per POLL, so this number sets
  * how many round-trips the PD costs the ACU: 62 at the reference's 128-byte
  * default, 16 at 512. The ACU tells us what it can take (osdp_ACURXSIZE, which
  * the benchmark sets to 1440); ignoring that and shipping the minimum shows up

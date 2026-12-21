@@ -13,6 +13,7 @@
 #include "osdp/osdp_commands.h"
 #include "osdp/osdp_replies.h"
 #include "osdp_pair_pqclean.h"
+#include "pair_test_cert.h"
 #include "unity.h"
 
 #include <string.h>
@@ -47,39 +48,8 @@ static uint32_t pd_now(void *u) { (void)u; return g_clock; }
 
 static osdp_pair_crypto_t   ca_crypto, acu_crypto, pd_crypto;
 static osdp_pair_pqclean_ctx_t ca_ctx, acu_ctx, pd_ctx;
-static uint8_t acu_cert[4096]; static size_t acu_cert_len;
-static uint8_t pd_cert[4096];  static size_t pd_cert_len;
-
-static size_t make_cert(osdp_pair_crypto_t *ca,
-                        const uint8_t subject_pubkey[OSDP_MLDSA44_PK_LEN],
-                        const char *mfr, const char *model, const char *serial,
-                        uint8_t *out, size_t out_cap)
-{
-    static const uint8_t serial_no[OSDP_C509_SERIAL_LEN] = {1,2,3,4,5,6,7,8};
-    osdp_c509_cert_t cert = {
-        .version = OSDP_C509_VERSION, .serial = serial_no,
-        .serial_len = sizeof(serial_no), .issuer = "OSDP-DEMO-CA",
-        .issuer_len = 12, .not_before = 1700000000ULL, .not_after = 2000000000ULL,
-        .manufacturer = mfr, .manufacturer_len = strlen(mfr),
-        .model = model, .model_len = strlen(model),
-        .subject_serial = serial, .subject_serial_len = strlen(serial),
-        .public_key_alg = OSDP_C509_ALG_MLDSA44, .public_key = subject_pubkey,
-        .public_key_len = OSDP_MLDSA44_PK_LEN, .signature_alg = OSDP_C509_ALG_MLDSA44,
-        .signature = NULL, .signature_len = 0,
-    };
-    uint8_t tbs[OSDP_C509_TBS_MAX]; size_t tbs_n = 0;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_encode_tbs(&cert, tbs, sizeof(tbs), &tbs_n));
-    static const char dom[] = OSDP_C509_SIG_DOMAIN;
-    const size_t dl = sizeof(dom) - 1;
-    uint8_t sm[sizeof(dom) - 1 + OSDP_C509_TBS_MAX];
-    (void)memcpy(sm, dom, dl); (void)memcpy(&sm[dl], tbs, tbs_n);
-    static uint8_t sig[OSDP_MLDSA44_SIG_LEN];
-    TEST_ASSERT_EQUAL(OSDP_OK, ca->ml_dsa44_sign(ca->user, sm, dl + tbs_n, sig));
-    cert.signature = sig; cert.signature_len = sizeof(sig);
-    size_t n = 0;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_encode(&cert, out, out_cap, &n));
-    return n;
-}
+static uint8_t acu_cert[OSDP_X509_CERT_MAX]; static size_t acu_cert_len;
+static uint8_t pd_cert[OSDP_X509_CERT_MAX];  static size_t pd_cert_len;
 
 /* ---- PD + pairing state ------------------------------------------------- */
 
@@ -116,10 +86,12 @@ void setUp(void)
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_pair_pqclean_gen_dsa(&ca_ctx));
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_pair_pqclean_gen_dsa(&acu_ctx));
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_pair_pqclean_gen_dsa(&pd_ctx));
-    acu_cert_len = make_cert(&ca_crypto, acu_ctx.dsa_pk, "ACME", "ACU-1", "SN-ACU",
-                             acu_cert, sizeof(acu_cert));
-    pd_cert_len = make_cert(&ca_crypto, pd_ctx.dsa_pk, "ACME", "PD-1", "SN-PD",
-                            pd_cert, sizeof(pd_cert));
+    acu_cert_len = pair_test_make_cert(
+        &ca_crypto, ca_ctx.dsa_pk, acu_ctx.dsa_pk,
+        "ACME", "ACU-1", "SN-ACU", acu_cert, sizeof(acu_cert));
+    pd_cert_len = pair_test_make_cert(
+        &ca_crypto, ca_ctx.dsa_pk, pd_ctx.dsa_pk,
+        "ACME", "PD-1", "SN-PD", pd_cert, sizeof(pd_cert));
 
     /* PD */
     osdp_pd_init(&pd, PD_ADDR);
@@ -437,11 +409,11 @@ static void test_untrusted_acu_is_rejected_as_auth_failure(void)
     /* An ACU whose cert is signed by a CA this PD does not trust. */
     static osdp_pair_pqclean_ctx_t rogue_ca_ctx;
     static osdp_pair_crypto_t   rogue_ca_crypto;
-    static uint8_t              rogue_cert[4096];
+    static uint8_t              rogue_cert[OSDP_X509_CERT_MAX];
 
     osdp_pair_pqclean_crypto_init(&rogue_ca_crypto, &rogue_ca_ctx);
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_pair_pqclean_gen_dsa(&rogue_ca_ctx));
-    const size_t rogue_len = make_cert(&rogue_ca_crypto, acu_ctx.dsa_pk,
+    const size_t rogue_len = pair_test_make_cert(&rogue_ca_crypto, rogue_ca_ctx.dsa_pk, acu_ctx.dsa_pk,
                                        "ACME", "ACU-X", "SN-ROGUE",
                                        rogue_cert, sizeof(rogue_cert));
 

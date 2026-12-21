@@ -8,11 +8,9 @@
 
 /* ---- Shared helpers ----------------------------------------------------- */
 
+/* The certificate decoder has already bounded every field to its array. */
 static void copy_str(char *dst, size_t *dst_len, const char *src, size_t n)
 {
-    if (n > OSDP_PAIR_STR_MAX) {
-        n = OSDP_PAIR_STR_MAX;
-    }
     if (n > 0) {
         (void)memcpy(dst, src, n);
     }
@@ -56,6 +54,48 @@ static bool mac_equal(const uint8_t *a, const uint8_t *b)
     return diff == 0;
 }
 
+osdp_status_t osdp_pair_trust_ca_cert(const uint8_t *der, size_t len,
+                                      osdp_pair_trust_t *out)
+{
+    if (out == NULL) {
+        return OSDP_ERR_INVALID_ARG;
+    }
+    (void)memset(out, 0, sizeof(*out));
+
+    osdp_x509_cert_t ca;
+    const osdp_status_t st = osdp_x509_decode_ca(der, len, &ca);
+    if (st != OSDP_OK) {
+        return st;
+    }
+    out->ca_pubkey     = ca.public_key;
+    out->ca_name       = ca.subject;
+    out->ca_name_len   = ca.subject_len;
+    out->ca_key_id     = ca.subject_key_id;
+    out->ca_key_id_len = ca.subject_key_id_len;
+    return OSDP_OK;
+}
+
+static bool bytes_equal(const uint8_t *a, size_t a_len,
+                        const uint8_t *b, size_t b_len)
+{
+    return a_len == b_len && (a_len == 0U || memcmp(a, b, a_len) == 0);
+}
+
+/* Whether the cert claims to come from the trusted CA. Cheap, and decided
+ * before the signature check so a stranger's cert costs no ML-DSA verify. */
+static bool names_trusted_ca(const osdp_pair_trust_t *t,
+                             const osdp_x509_cert_t *cert)
+{
+    if (t->ca_name != NULL
+        && !bytes_equal(t->ca_name, t->ca_name_len,
+                        cert->issuer, cert->issuer_len)) {
+        return false;
+    }
+    return t->ca_key_id == NULL || cert->authority_key_id == NULL
+        || bytes_equal(t->ca_key_id, t->ca_key_id_len,
+                       cert->authority_key_id, cert->authority_key_id_len);
+}
+
 /* Validate a presented credential against the trust anchor and capture the
  * authenticated peer (public key, thumbprint, identity). Only full-cert
  * credentials are supported. Returns OSDP_ERR_BAD_CRC on a rejected cert. */
@@ -69,23 +109,26 @@ static osdp_status_t validate_peer(const osdp_pair_crypto_t *c,
         return OSDP_ERR_NOT_SUPPORTED;
     }
 
-    osdp_c509_cert_t cert;
-    osdp_status_t st = osdp_c509_decode(cred, cred_len, &cert);
+    osdp_x509_cert_t cert;
+    osdp_status_t st = osdp_x509_decode(cred, cred_len, &cert);
     if (st != OSDP_OK) {
         return st;
     }
 
     if (t->ca_pubkey != NULL) {
-        if (osdp_c509_verify(c, &cert, t->ca_pubkey) != OSDP_OK) {
+        if (!names_trusted_ca(t, &cert)
+            || osdp_x509_verify(c, &cert, t->ca_pubkey) != OSDP_OK) {
             return OSDP_ERR_BAD_CRC;
         }
     } else if (t->pinned_thumbprints != NULL && t->pinned_count > 0) {
-        /* Self-consistent (self-signed verifies with its own key) + pinned. */
-        if (osdp_c509_verify(c, &cert, cert.public_key) != OSDP_OK) {
+        /* Self-signed (names itself and verifies with its own key) + pinned. */
+        if (!bytes_equal(cert.issuer, cert.issuer_len,
+                         cert.subject, cert.subject_len)
+            || osdp_x509_verify(c, &cert, cert.public_key) != OSDP_OK) {
             return OSDP_ERR_BAD_CRC;
         }
         uint8_t tp[OSDP_PAIR_HASH_LEN];
-        st = osdp_c509_thumbprint(c, cred, cred_len, tp);
+        st = osdp_x509_thumbprint(c, cred, cred_len, tp);
         if (st != OSDP_OK) {
             return st;
         }
@@ -104,7 +147,7 @@ static osdp_status_t validate_peer(const osdp_pair_crypto_t *c,
     }
 
     (void)memcpy(peer->pubkey, cert.public_key, OSDP_MLDSA44_PK_LEN);
-    st = osdp_c509_thumbprint(c, cred, cred_len, peer->thumbprint);
+    st = osdp_x509_thumbprint(c, cred, cred_len, peer->thumbprint);
     if (st != OSDP_OK) {
         return st;
     }
@@ -153,6 +196,13 @@ osdp_status_t osdp_pair_pd_process_msg1(osdp_pair_pd_session_t *s,
 
     osdp_pair_msg1_t m1;
     if (osdp_pair_msg1_decode(msg1_wire, len, &m1) != OSDP_OK) {
+        return pd_reject(s, OSDP_PAIR_STATUS_PROTOCOL, out, out_cap, out_len,
+                         is_rejection);
+    }
+
+    /* Checked before the credential, whose meaning depends on both. */
+    if (m1.version != OSDP_PAIR_PROTOCOL_VERSION
+        || m1.suite != OSDP_PAIR_CIPHER_SUITE) {
         return pd_reject(s, OSDP_PAIR_STATUS_PROTOCOL, out, out_cap, out_len,
                          is_rejection);
     }

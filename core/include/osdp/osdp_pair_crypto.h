@@ -15,7 +15,7 @@ extern "C" {
  *
  * Pairing is a post-quantum, EDHOC-style mutual-auth key agreement:
  * ML-KEM-768 (FIPS 203) for key encapsulation, ML-DSA-44 (FIPS 204,
- * deterministic) for signatures and the C509 certificate PKI, and
+ * deterministic) for signatures and the X.509 certificates, and
  * HKDF/HMAC/SHA-256 for the key schedule and key confirmation. As with the
  * OSDP 2 (osdp_sc_crypto_t) and OSDP 3 (osdp3_crypto_t) HALs, the freestanding
  * core implements NONE of it — the consumer supplies every primitive. A PQC

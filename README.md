@@ -584,7 +584,7 @@ Current development goals:
       the messages themselves.
 - [ ] Multi-record messages and reply convenience helpers.
 - [ ] ACU-side file transfer and auto-poll scheduling.
-- [ ] OSDP 3 asymmetric device pairing — C509 certificates, a post-quantum key
+- [ ] OSDP 3 asymmetric device pairing — X.509 certificates, a post-quantum key
       schedule, and transcript hashing, so a PD and ACU can establish an SCBK
       without one being pre-shared. In progress on `feature/osdp3`.
 - [ ] The deferred halves of PD file transfer: the "finishing" idle-fragment

@@ -93,7 +93,7 @@ declared receive capacity, which the core already stores for us
 (`osdp_pd_acu_rx_size`).
 
 The benchmark sets `osdp_ACURXSIZE` to 1440 and its own notes call it "the
-only lever over PD → ACU fragment size." So Message 2 (~7.7 KB) leaves us in
+only lever over PD → ACU fragment size." So Message 2 (~7.6 KB) leaves us in
 ~62 fragments of 128 bytes, one per POLL, where ~6 would do. Nothing fails —
 but this is a *benchmark*, and the cost lands squarely in the PD-processing
 column it exists to measure. Fix: size outbound fragments from
@@ -136,7 +136,7 @@ and your vendor PQC library to the same two vtables."
 
 ### 3.2 No way to provision a device credential
 
-`osdp_pair_local_t` wants an encoded C509 cert, and the matching ML-DSA-44
+`osdp_pair_local_t` wants a DER X.509 cert, and the matching ML-DSA-44
 signing key must sit in the crypto HAL's `user` context. Today the only way to
 produce that pair is the inline `make_cert` helper in `tests/test_pd_pair.c:53`.
 
@@ -146,8 +146,8 @@ OSDP.Net's demonstration CA deterministically — seed `0x40..0x5F`, already
 asserted against the published thumbprint in `tests/test_pair_crypto.c:72` —
 so demo-CA-signed device certs are reproducible without contacting anything.
 
-The overview also allows a **self-signed** device cert (issuer `"self"`,
-`OSDP_C509_SELF_ISSUER` already exists), which pairs with the ACU pinning our
+The overview also allows a **self-signed** device cert (issuer equal to subject,
+which `osdp_x509_issue` produces when `issuer` is NULL), which pairs with the ACU pinning our
 thumbprint. The tool should support both, since §5.1 is unresolved.
 
 The demo CA private key must not land in a firmware image: it is derivable
@@ -163,7 +163,7 @@ for **both** `inbuf` and `outbuf`. Unlike `OSDP_PD_BUF_LEN` and
 cannot override it — against the project's own convention.
 
 Worse, one shared ceiling wastes headroom: the PD's largest inbound message is
-Msg1 at ~5.3 KB and its largest outbound is Msg2 at ~7.7 KB. Splitting into
+Msg1 at ~5.2 KB and its largest outbound is Msg2 at ~7.6 KB. Splitting into
 separate inbound/outbound constants takes the struct from ~22 KB to ~14 KB
 with no protocol change. On top of that sits the PQC library's own stack —
 "tens of KB" for reference PQClean per `pairing-design.md` §7 — which is the
@@ -404,7 +404,7 @@ you would rather not open `main`.
   that may have 32–64 KB of RAM total. Mitigation: measure in 4.4, publish it,
   and keep "don't enable `osdp::pair`, use pre-shared OSDP 3" a first-class path
   rather than a footnote. That path still runs benchmark phase 3.
-- **Fragment sizing** — ~5.3 KB and ~7.7 KB messages through 128-byte default
+- **Fragment sizing** — ~5.2 KB and ~7.6 KB messages through 128-byte default
   fragments; a wrong fn 10 stalls or overruns the transfer.
 - **§2 changes are wire-visible.** Status codes and rejection paths are
   observable by the ACU, so 4.1 wants a live re-run of 4.0 behind it.

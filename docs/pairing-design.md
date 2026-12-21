@@ -102,7 +102,7 @@ Flow control (from OSDP.Net `ControlPanel.PairDevice` / `Device.cs`):
 - **30-second inactivity timeout** discards a stalled session, both sides.
 
 Message sizes (why fragmentation is mandatory):
-Msg1 ≈ 5.3 KB, Msg2 ≈ 7.7 KB, Msg3 ≈ 2.5 KB, Result ≈ 60 B.
+Msg1 ≈ 5.2 KB, Msg2 ≈ 7.6 KB, Msg3 ≈ 2.5 KB, Result ≈ 60 B.
 
 ### 2.3 The four application messages
 
@@ -112,7 +112,7 @@ its 1-byte type tag.
 ```
 Message 1  (ACU → PD)   tag 0x01   CBOR array(6)
   version(1)=1 | suite(1)=1 | nonce_A(16) | ek_A(1184 = ML-KEM-768 encaps key)
-  | credType_A(1) | cred_A            ; cred = full C509 cert OR 32-byte thumbprint
+  | credType_A(1) | cred_A            ; cred = DER X.509 cert OR 32-byte thumbprint
 
 Message 2  (PD → ACU)   tag 0x02   CBOR array(3): [ core, sig_P, mac_P ]
   core = CBOR array(4): [ nonce_P(16) | ct(1088 = ML-KEM ciphertext) | credType_P(1) | cred_P ]
@@ -164,28 +164,55 @@ Fully PQC — no classical primitives anywhere (no ECDH/ECDSA/RSA/EdDSA).
 - OSDP.Net uses BouncyCastle for all of it; we mirror the algorithms, not
   the library.
 
-### 3.1 Certificates (C509 — CBOR, not X.509)
+### 3.1 Certificates (X.509, ML-DSA-44)
 
-Canonical CBOR `[ TBS, signature ]`; TBS is an 8-element array:
+Replaced the original CBOR "C509" certificate on 2026-12-21, following
+OSDP.Net's `docs/x509-pairing-plan.md`. There is no dual support, and the
+Message 1 version stays 1: the CBOR format was only ever a local experiment.
+
+A device presents a standard X.509 v3 certificate (RFC 5280) in DER, with its
+key and signature encoded per RFC 9881:
 
 ```
-TBS = [
-  version:      1                                    ; uint
-  serialNumber: bstr(8)
-  issuer:       tstr                                 ; CA common name, or "self"
-  validity:     [ notBefore, notAfter ]              ; two uints, Unix seconds
-  subject:      [ manufacturer, model, serialNumber ]; three tstr (802.1AR IDevID)
-  publicKeyAlg: 1                                    ; 1 = ML-DSA-44
-  publicKey:    bstr(1312)                           ; ML-DSA-44 subject pubkey
-  signatureAlg: 1
-]
-signature = ML-DSA-44.Sign(issuerPrivKey, "OSDP-C509-v1" || TBS_encoded)   ; 2420 B, deterministic
+tbsCertificate
+  version              v3
+  serialNumber         positive INTEGER, at most 20 bytes
+  signature            id-ml-dsa-44 (2.16.840.1.101.3.4.3.17), no parameters
+  issuer               the CA's subject name, or the subject if self-signed
+  validity             UTCTime through 2049, GeneralizedTime from 2050
+  subject              O = manufacturer, CN = model, serialNumber = serial (802.1AR)
+  subjectPublicKeyInfo id-ml-dsa-44, raw 1312-byte key
+  extensions           authorityKeyIdentifier (CA-issued only),
+                       keyUsage = digitalSignature (critical)
+signatureAlgorithm     id-ml-dsa-44, no parameters
+signatureValue         ML-DSA-44.Sign(issuerPrivKey, tbsCertificate)   ; 2420 B
 ```
 
-- **Thumbprint** = SHA-256 of the full canonical cert encoding (used for
-  by-reference presentation, `credType=1`).
-- **Self-signed**: `issuer = "self"`, signed by the subject key; trusted by
-  pinning its thumbprint.
+- **Signature** is pure ML-DSA-44 with an empty context over the DER TBS, with
+  no domain prefix. The verifier reads the TBS straight out of the received
+  message, so it needs no copy buffer.
+- **Strict parsing** (`core/src/pair/cert.c`, no ASN.1 library): DER only. It
+  refuses any other algorithm, repeated or unknown critical extensions, a CA
+  certificate presented as a device, a `keyUsage` without `digitalSignature`,
+  and trailing bytes. Unknown non-critical extensions and other subject
+  attributes are ignored.
+- **Identity fields**: blank ones are left out, and at least one must be
+  present. `serialNumber` is a PrintableString. Each is limited to 64
+  characters (`OSDP_PAIR_STR_MAX`), so manufacturer and model can take up to
+  256 bytes of UTF-8 (`OSDP_PAIR_NAME_MAX`).
+- **TBS** is limited to `OSDP_X509_TBS_MAX` (2168), the largest whose
+  certificate still fits an 8 KB Message 2; the profile's own come to about
+  1.6 KB. A CA-issued certificate can use both names at full length. A
+  self-signed one carries its subject twice, which leaves about 300 bytes for
+  the three identity fields together, so it is refused if they are all long
+  and non-ASCII.
+- **Key identifiers** are the leftmost 20 bytes of SHA-256(public key)
+  (RFC 7093 method 1). OpenSSL's `subjectKeyIdentifier=hash` is SHA-1, so a CA
+  certificate and a device certificate made by different tools can disagree.
+- **Thumbprint** = SHA-256 of the full DER encoding, the standard certificate
+  fingerprint.
+- **Self-signed**: issuer and subject are byte-identical, no
+  authorityKeyIdentifier; trusted by pinning its thumbprint.
 
 ### 3.2 Key schedule (`PairingKeySchedule.cs`)
 
@@ -214,9 +241,12 @@ confirmation MACs → unique per pairing.
 Mutual auth: both PD and ACU present a cert. Two trust-anchor modes:
 1. **CA anchor** — peer cert's ML-DSA-44 signature must verify under the
    trusted CA public key (single-level; CA signs device certs directly, no
-   path building).
-2. **Pinned thumbprint** — cert must be self-consistent (self-signed
-   verifies with its own key) AND its SHA-256 thumbprint ∈ pinned set.
+   path building). When the anchor also has the CA's name and key identifier,
+   the cert must name that CA as its issuer, and its authorityKeyIdentifier
+   must match if it has one. `osdp_pair_trust_ca_cert` fills in all three from
+   a CA certificate; setting only `ca_pubkey` checks the signature alone.
+2. **Pinned thumbprint** — cert must be self-signed (issuer equals subject,
+   and it verifies with its own key) AND its SHA-256 thumbprint ∈ pinned set.
 
 Extra gates: full-cert (`credType=0`) vs 32-byte thumbprint reference
 (`credType=1`, resolved by a `resolve_peer_certificate` callback); optional
@@ -240,7 +270,7 @@ core/src/pair/         # NEW opt-in target osdp::pair
   fragment.c           # [Phase 0 ☑] osdp_PAIR/osdp_PAIRR fragment carrier codec
   multipart.c          # [Phase 0 ☑] in-order multipart reassembler + fragment iterator
   cbor.c               # canonical-CBOR writer/reader (definite lengths, shortest int)
-  cert.c               # C509 encode / decode / verify / thumbprint
+  cert.c               # X.509 DER encode / decode / issue / verify / thumbprint
   keyschedule.c        # TH1..TH4, HKDF schedule, K_m2/3/4, SCBK
   messages.c           # Msg1/2/3/Result CBOR encode / parse
   session.c            # ACU-initiator + PD-responder pure state machines
@@ -327,7 +357,7 @@ not-supported, timeout, unknown-cred-ref.
 
 The OSDP.Net "Pairing live bring-up" commit (`f0f102bd1`, 38400-baud serial)
 pinned the exact handoff sequencing. These are **driver** rules (Phases
-4–6); they do not affect the wire format of the transport, CBOR, C509, or
+4–6); they do not affect the wire format of the transport, CBOR, X.509, or
 crypto layers. The whole flow — cleartext pairing, then OSDP 3 — happens over
 **one connection** with no reconnect, no sleep, and no timing delay:
 
@@ -380,7 +410,6 @@ msg tags                 = 0x01/0x02/0x03/0x04
 credType                 = 0 (cert) / 1 (thumbprint)
 protocol version         = 1
 cipher suite             = 1
-cert sig domain          = "OSDP-C509-v1"
 sig domains              = "OSDP-PAIR-v1-msg2" / "OSDP-PAIR-v1-msg3"
 hkdf info                = "osdp-pair confirm2/3/4" / "osdp-pair scbk"
 default fragment size    = 128
@@ -394,10 +423,10 @@ outbound buffer. Peak steady-state buffers, per role:
 
 | Buffer                        | PD      | ACU     |
 | ----------------------------- | ------- | ------- |
-| Outbound message (max Msg2)   | ~7.7 KB | ~2.5 KB (Msg3) |
-| Inbound message (max Msg1)    | ~5.3 KB | ~7.7 KB (Msg2) |
-| Own cert (pubkey 1312 + sig)  | ~3.8 KB | ~3.8 KB |
-| Peer cert (transient)         | ~3.8 KB | ~3.8 KB |
+| Outbound message (max Msg2)   | ~7.6 KB | ~2.5 KB (Msg3) |
+| Inbound message (max Msg1)    | ~5.2 KB | ~7.6 KB (Msg2) |
+| Own cert (pubkey 1312 + sig)  | ~4.0 KB | ~4.0 KB |
+| Peer cert (transient)         | ~4.0 KB | ~4.0 KB |
 
 → order-of **~15–20 KB of caller buffers** during pairing, plus whatever
 the HAL's ML-KEM/ML-DSA implementation needs on its own stack (reference
@@ -423,10 +452,10 @@ fixed vectors (§9) even though the full E2E SCBK is randomized.
   + `core/src/pair/multipart.c` (2-byte reassembler + fragment iterator) in
   `osdp::pair`; buffer-sizing constants. 18 tests: round trip + short-header
   / size-mismatch / overrun / gap / bad-total / retransmit / restart.
-- **Phase 1 ☑ — crypto HAL + CBOR + C509.** `osdp_pair_crypto.h`,
-  `osdp_cbor.h`/`cbor.c` (12 tests), `cert.c` (9 structural tests). Vendored
+- **Phase 1 ☑ — crypto HAL + CBOR + certificates.** `osdp_pair_crypto.h`,
+  `osdp_cbor.h`/`cbor.c` (12 tests), `cert.c` (X.509 since 2026-12-21, 22 structural tests). Vendored
   PQClean backend (`vendor/pqclean/`, `tests/pair_test_crypto.c`) drives 8
-  KATs: SHA-256 + HKDF RFC-5869 vectors, KEM round trip, C509 thumbprint +
+  KATs: SHA-256 + HKDF RFC-5869 vectors, KEM round trip, certificate thumbprint +
   self-signed verify + tamper-reject, and the fixed-seed ML-DSA-44 /
   ML-KEM-768 pubkey hashes matching OSDP.Net byte-for-byte (§9).
 - **Phase 2 ☑ — key schedule.** `core/src/pair/keyschedule.c`
@@ -473,6 +502,14 @@ fixed vectors (§9) even though the full E2E SCBK is randomized.
 
 - **Demo CA** seed `40 41 … 5F`;
   `SHA-256(demo CA ML-DSA-44 pubkey) = 6C1C65071979225A139B3EC84688E2688EC30FABE8CC510CB688BC435F2D3CB9`.
+- **Demo CA certificate** (DER, deterministic signature):
+  `SHA-256 = 032A6E033750E07636A27B3B066CA1B976E9EB1AE681A48E6011DDF072B19BD4`.
+- **Device certificate** issued by the demo CA (key seed `11..30`, serial
+  `1020304050607080`, O=ACME Access, CN=AR-200, serialNumber=SN-0001, validity
+  1700000000..2000000000):
+  `SHA-256 = 3581B156B0DB9917D1FFB26F654DFD0A26BB178020AC651249841BEC50FAE1B8`.
+  `tests/test_pair_interop.c` rebuilds both byte for byte, and also accepts a
+  certificate issued by OpenSSL.
 - **ML-KEM pubkey** (seed `00..3F`):
   `SHA-256 = 0B7934C83125C788995E2BA6BD761E33046B3E40571BE53E023309A29F398CC9`.
 - **HKDF** (RFC 5869 TC1, SHA-256): PRK

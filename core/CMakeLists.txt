@@ -104,7 +104,7 @@ add_library(osdp::messages ALIAS osdp_messages)
 # opt-in module (linked only by applications that pair) whose only output
 # is the 32-byte OSDP 3 SCBK; the OSDP 3 record layer in osdp::core does not
 # depend on it. Phase 0 ships the cleartext transport (osdp_PAIR / osdp_PAIRR
-# fragment carrier + multipart reassembly); later phases add the C509 cert,
+# fragment carrier + multipart reassembly); later phases add the X.509 cert,
 # key schedule, message codecs, and the PD/ACU session state machines.
 add_library(osdp_pair STATIC
     src/pair/cbor.c

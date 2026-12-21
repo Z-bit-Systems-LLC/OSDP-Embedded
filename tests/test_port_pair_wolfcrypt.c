@@ -18,6 +18,7 @@
 #include "osdp/osdp_pair.h"
 #include "osdp_pair_pqclean.h"
 #include "osdp_pair_wolfcrypt.h"
+#include "pair_test_cert.h"
 #include "unity.h"
 
 #include <string.h>
@@ -388,56 +389,12 @@ static void test_verify_rejects_tampering(void)
 
 /* ---- Cross-implementation handshakes ------------------------------------- */
 
-static uint8_t acu_cert[4096], pd_cert[4096];
+static uint8_t acu_cert[OSDP_X509_CERT_MAX], pd_cert[OSDP_X509_CERT_MAX];
 static size_t  acu_cert_len, pd_cert_len;
 static osdp_pair_acu_session_t acu;
 static osdp_pair_pd_session_t  pd;
 static uint8_t msg1[OSDP_PAIR_MSG_MAX], msg2[OSDP_PAIR_MSG_MAX];
 static uint8_t msg3[OSDP_PAIR_MSG_MAX], result[128];
-
-/* A CA-signed C509 binding `pk` to an identity, signed by the PQClean CA. */
-static size_t make_cert(const uint8_t pk[OSDP_MLDSA44_PK_LEN],
-                        const char *serial, uint8_t *out, size_t cap)
-{
-    static const uint8_t serial_no[OSDP_C509_SERIAL_LEN] = {
-        8, 7, 6, 5, 4, 3, 2, 1,
-    };
-    osdp_c509_cert_t cert = {
-        .version            = OSDP_C509_VERSION,
-        .serial             = serial_no,
-        .serial_len         = sizeof(serial_no),
-        .issuer             = "OSDP-DEMO-CA",
-        .issuer_len         = 12,
-        .not_before         = 1700000000ULL,
-        .not_after          = 2000000000ULL,
-        .manufacturer       = "Z-bit",        .manufacturer_len   = 5,
-        .model              = "WC",           .model_len          = 2,
-        .subject_serial     = serial,         .subject_serial_len = strlen(serial),
-        .public_key_alg     = OSDP_C509_ALG_MLDSA44,
-        .public_key         = pk,
-        .public_key_len     = OSDP_MLDSA44_PK_LEN,
-        .signature_alg      = OSDP_C509_ALG_MLDSA44,
-    };
-
-    static uint8_t tbs[OSDP_C509_TBS_MAX];
-    size_t tbs_n = 0;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_encode_tbs(&cert, tbs, sizeof(tbs), &tbs_n));
-
-    static const char dom[] = OSDP_C509_SIG_DOMAIN;
-    static uint8_t signed_msg[sizeof(dom) - 1 + OSDP_C509_TBS_MAX];
-    memcpy(signed_msg, dom, sizeof(dom) - 1);
-    memcpy(&signed_msg[sizeof(dom) - 1], tbs, tbs_n);
-
-    static uint8_t sig[OSDP_MLDSA44_SIG_LEN];
-    TEST_ASSERT_EQUAL(OSDP_OK, ca_crypto.ml_dsa44_sign(ca_crypto.user,
-        signed_msg, sizeof(dom) - 1 + tbs_n, sig));
-    cert.signature     = sig;
-    cert.signature_len = sizeof(sig);
-
-    size_t n = 0;
-    TEST_ASSERT_EQUAL(OSDP_OK, osdp_c509_encode(&cert, out, cap, &n));
-    return n;
-}
 
 /* Run a full exchange; both sides must derive the same SCBK. */
 static void run_handshake(osdp_pair_crypto_t *acu_c, const uint8_t *acu_pk,
@@ -445,8 +402,12 @@ static void run_handshake(osdp_pair_crypto_t *acu_c, const uint8_t *acu_pk,
 {
     size_t n1 = 0, n2 = 0, n3 = 0, nr = 0;
 
-    acu_cert_len = make_cert(acu_pk, "SN-ACU", acu_cert, sizeof(acu_cert));
-    pd_cert_len  = make_cert(pd_pk,  "SN-PD",  pd_cert,  sizeof(pd_cert));
+    acu_cert_len = pair_test_make_cert(
+        &ca_crypto, ca_ctx.dsa_pk, acu_pk,
+        "Z-bit", "WC", "SN-ACU", acu_cert, sizeof(acu_cert));
+    pd_cert_len  = pair_test_make_cert(
+        &ca_crypto, ca_ctx.dsa_pk, pd_pk,
+        "Z-bit", "WC", "SN-PD", pd_cert, sizeof(pd_cert));
 
     osdp_pair_local_t acu_local = { acu_cert, acu_cert_len };
     osdp_pair_local_t pd_local  = { pd_cert,  pd_cert_len };

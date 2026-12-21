@@ -100,7 +100,7 @@ target_link_libraries(tiny_gcm PUBLIC tiny_aes256)
 # binding supplies PQCLEAN_randombytes so KATs can inject fixed seeds.
 
 # Shared: Keccak-f[1600]/SHAKE (used by both schemes) + SHA-256 (used by the
-# pairing key schedule and C509 thumbprint).
+# pairing key schedule and certificate fingerprint).
 add_library(pqclean_common STATIC
     pqclean/common/fips202.c
     pqclean/common/sha2.c

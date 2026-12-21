@@ -94,7 +94,13 @@ bool pd_mock_pair_attach(osdp_pd_t *pd, osdp_pd_pair_t *pair)
     const osdp_pair_local_t local = {
         osdp_pair_device_cert, sizeof(osdp_pair_device_cert)
     };
-    const osdp_pair_trust_t trust = { .ca_pubkey = osdp_pair_ca_pk };
+    const osdp_pair_trust_t trust = {
+        .ca_pubkey     = osdp_pair_ca_pk,
+        .ca_name       = osdp_pair_ca_name,
+        .ca_name_len   = sizeof(osdp_pair_ca_name),
+        .ca_key_id     = osdp_pair_ca_key_id,
+        .ca_key_id_len = sizeof(osdp_pair_ca_key_id),
+    };
 
     osdp_pd_pair_init(pair, &s_crypto, &local, &trust);
     osdp_pd_attach_pair(pd, pair);

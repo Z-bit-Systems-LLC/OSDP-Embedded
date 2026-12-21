@@ -4,8 +4,8 @@
 /* osdp-pair-provision — issue a PD pairing credential and emit it as a C
  * header a device build can #include.
  *
- * OSDP 3 asymmetric pairing needs three things on the PD before it can run: a
- * C509 device certificate to present, the matching ML-DSA-44 private key, and
+ * OSDP 3 asymmetric pairing needs three things on the PD before it can run: an
+ * X.509 device certificate to present, the matching ML-DSA-44 private key, and
  * a trust anchor to authenticate the ACU against. Producing that set is an
  * offline step, not something a PD does at run time, so it lives in a host
  * tool.
@@ -41,6 +41,14 @@ static const uint8_t k_demo_ca_pubkey_sha256[32] = {
     0x6C,0x1C,0x65,0x07,0x19,0x79,0x22,0x5A,0x13,0x9B,0x3E,0xC8,0x46,0x88,
     0xE2,0x68,0x8E,0xC3,0x0F,0xAB,0xE8,0xCC,0x51,0x0C,0xB6,0x88,0xBC,0x43,
     0x5F,0x2D,0x3C,0xB9,
+};
+
+/* SHA-256 fingerprint of the demo CA's certificate, as published by OSDP.Net
+ * and pinned by tests/test_pair_interop.c. */
+static const uint8_t k_demo_ca_cert_sha256[32] = {
+    0x03,0x2A,0x6E,0x03,0x37,0x50,0xE0,0x76,0x36,0xA2,0x7B,0x3B,0x06,0x6C,
+    0xA1,0xB9,0x76,0xE9,0xEB,0x1A,0xE6,0x81,0xA4,0x8E,0x60,0x11,0xDD,0xF0,
+    0x72,0xB1,0x9B,0xD4,
 };
 
 #define DEMO_CA_SEED_FIRST 0x40U
@@ -117,61 +125,75 @@ static void fill_iota(uint8_t *buf, size_t len, uint8_t first)
     }
 }
 
-/* Issue a C509 certificate for `subject_pubkey`, signed by `ca`. */
-static osdp_status_t issue_cert(osdp_pair_crypto_t *ca,
+/* Sign deterministically (FIPS 204: zero bytes in place of the randomness), so
+ * that a given set of options always yields the same certificate. */
+static osdp_status_t issue(const osdp_pair_crypto_t *ca,
+                           const osdp_x509_cert_t *cert,
+                           uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    static const uint8_t zero[32] = {0};
+    osdp_pair_pqclean_seed_clear();
+    osdp_pair_pqclean_seed_push(zero, sizeof(zero));
+    return osdp_x509_issue(ca, cert, out, out_cap, out_len);
+}
+
+/* Rebuild the demo CA's own certificate, field for field as OSDP.Net does. */
+static osdp_status_t issue_ca_cert(const osdp_pair_crypto_t *ca,
+                                   const uint8_t ca_pubkey[OSDP_MLDSA44_PK_LEN],
+                                   uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    static const uint8_t serial_no[] = {1};
+    uint8_t key_id[OSDP_X509_KEY_ID_LEN];
+    const osdp_status_t s = osdp_x509_key_id(ca, ca_pubkey, key_id);
+    if (s != OSDP_OK) {
+        return s;
+    }
+    const osdp_x509_cert_t cert = {
+        .serial             = serial_no,
+        .serial_len         = sizeof(serial_no),
+        .not_before         = 1577836800,      /* 2020-01-01 */
+        .not_after          = 253402300799,    /* 9999-12-31T23:59:59Z */
+        .model              = DEMO_CA_NAME,    /* the common name */
+        .model_len          = sizeof(DEMO_CA_NAME) - 1,
+        .public_key         = ca_pubkey,
+        .public_key_len     = OSDP_MLDSA44_PK_LEN,
+        .subject_key_id     = key_id,
+        .subject_key_id_len = sizeof(key_id),
+        .is_ca              = true,
+    };
+    return issue(ca, &cert, out, out_cap, out_len);
+}
+
+/* Issue an X.509 certificate for `subject_pubkey`, signed by `ca`. */
+static osdp_status_t issue_cert(const osdp_pair_crypto_t *ca,
+                                const osdp_pair_trust_t *anchor,
                                 const uint8_t subject_pubkey[OSDP_MLDSA44_PK_LEN],
                                 const cli_t *cli,
                                 uint8_t *out, size_t out_cap, size_t *out_len)
 {
-    static const uint8_t serial_no[OSDP_C509_SERIAL_LEN] = {1,2,3,4,5,6,7,8};
-    osdp_c509_cert_t cert = {
-        .version            = OSDP_C509_VERSION,
-        .serial             = serial_no,
-        .serial_len         = sizeof(serial_no),
-        .issuer             = DEMO_CA_NAME,
-        .issuer_len         = sizeof(DEMO_CA_NAME) - 1,
+    static const uint8_t serial_no[] = {1,2,3,4,5,6,7,8};
+    const osdp_x509_cert_t cert = {
+        .serial               = serial_no,
+        .serial_len           = sizeof(serial_no),
+        .issuer               = anchor->ca_name,
+        .issuer_len           = anchor->ca_name_len,
         /* A wide window on purpose. Nothing checks it yet (see
          * docs/BENCHMARK_PD_PLAN.md section 2.1), and a credential that
          * expires mid-bench would be a confusing way to discover that. */
-        .not_before         = 1700000000ULL,
-        .not_after          = 4102444800ULL,   /* 2100-01-01 */
-        .manufacturer       = cli->manufacturer,
-        .manufacturer_len   = strlen(cli->manufacturer),
-        .model              = cli->model,
-        .model_len          = strlen(cli->model),
-        .subject_serial     = cli->serial,
-        .subject_serial_len = strlen(cli->serial),
-        .public_key_alg     = OSDP_C509_ALG_MLDSA44,
-        .public_key         = subject_pubkey,
-        .public_key_len     = OSDP_MLDSA44_PK_LEN,
-        .signature_alg      = OSDP_C509_ALG_MLDSA44,
-        .signature          = NULL,
-        .signature_len      = 0,
+        .not_before           = 1700000000,
+        .not_after            = 4102444800,    /* 2100-01-01 */
+        .manufacturer         = cli->manufacturer,
+        .manufacturer_len     = strlen(cli->manufacturer),
+        .model                = cli->model,
+        .model_len            = strlen(cli->model),
+        .subject_serial       = cli->serial,
+        .subject_serial_len   = strlen(cli->serial),
+        .public_key           = subject_pubkey,
+        .public_key_len       = OSDP_MLDSA44_PK_LEN,
+        .authority_key_id     = anchor->ca_key_id,
+        .authority_key_id_len = anchor->ca_key_id_len,
     };
-
-    static uint8_t tbs[OSDP_C509_TBS_MAX];
-    size_t tbs_n = 0;
-    osdp_status_t s = osdp_c509_encode_tbs(&cert, tbs, sizeof(tbs), &tbs_n);
-    if (s != OSDP_OK) {
-        return s;
-    }
-
-    /* The signature covers the domain-separated TBS, not the TBS alone. */
-    static const char dom[] = OSDP_C509_SIG_DOMAIN;
-    const size_t dl = sizeof(dom) - 1;
-    static uint8_t signed_msg[sizeof(dom) - 1 + OSDP_C509_TBS_MAX];
-    (void)memcpy(signed_msg, dom, dl);
-    (void)memcpy(&signed_msg[dl], tbs, tbs_n);
-
-    static uint8_t sig[OSDP_MLDSA44_SIG_LEN];
-    s = ca->ml_dsa44_sign(ca->user, signed_msg, dl + tbs_n, sig);
-    if (s != OSDP_OK) {
-        return s;
-    }
-    cert.signature     = sig;
-    cert.signature_len = sizeof(sig);
-
-    return osdp_c509_encode(&cert, out, out_cap, out_len);
+    return issue(ca, &cert, out, out_cap, out_len);
 }
 
 static void emit_bytes(FILE *f, const char *name, const uint8_t *b, size_t n)
@@ -222,6 +244,27 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    static uint8_t ca_cert[OSDP_X509_CERT_MAX];
+    size_t ca_cert_len = 0;
+    osdp_pair_trust_t anchor;
+    uint8_t ca_fingerprint[32];
+    if (issue_ca_cert(&ca_crypto, ca_ctx.dsa_pk, ca_cert, sizeof(ca_cert),
+                      &ca_cert_len) != OSDP_OK
+        || osdp_pair_trust_ca_cert(ca_cert, ca_cert_len, &anchor) != OSDP_OK
+        || osdp_x509_thumbprint(&ca_crypto, ca_cert, ca_cert_len,
+                                ca_fingerprint) != OSDP_OK) {
+        fprintf(stderr, "error: could not rebuild the demo CA certificate\n");
+        return 1;
+    }
+    if (memcmp(ca_fingerprint, k_demo_ca_cert_sha256,
+               sizeof(ca_fingerprint)) != 0) {
+        fprintf(stderr,
+                "error: rebuilt demo CA certificate does not match the published\n"
+                "       fingerprint, so a peer may not accept what it issues.\n"
+                "       Refusing to emit.\n");
+        return 1;
+    }
+
     /* --- Device keypair, derived from its own seed. ---------------------- */
     uint8_t dev_seed[DEMO_CA_SEED_LEN];
     fill_iota(dev_seed, sizeof(dev_seed), (uint8_t)cli.device_seed);
@@ -240,11 +283,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    static uint8_t cert[OSDP_PAIR_MSG_MAX];
+    static uint8_t cert[OSDP_X509_CERT_MAX];
     size_t cert_len = 0;
-    if (issue_cert(&ca_crypto, dev_ctx.dsa_pk, &cli,
+    if (issue_cert(&ca_crypto, &anchor, dev_ctx.dsa_pk, &cli,
                    cert, sizeof(cert), &cert_len) != OSDP_OK) {
-        fprintf(stderr, "error: could not issue the device certificate\n");
+        fprintf(stderr, "error: could not issue the device certificate; each identity\n"
+                "       field is limited to 64 characters, and --serial to letters, digits,\n"
+                "       space and '()+,-./:=?\n");
         return 1;
     }
 
@@ -285,7 +330,7 @@ int main(int argc, char **argv)
         "#define OSDP_PAIR_CREDENTIALS_SUBJECT \"%s / %s / %s\"\n\n",
         cli.manufacturer, cli.model, cli.serial);
 
-    fprintf(f, "/* The PD's C509 certificate, signed by the demo CA. */\n");
+    fprintf(f, "/* The PD's X.509 certificate (DER), signed by the demo CA. */\n");
     emit_bytes(f, "osdp_pair_device_cert", cert, cert_len);
 
     fprintf(f, "/* The PD's long-term ML-DSA-44 public key. */\n");
@@ -299,6 +344,11 @@ int main(int argc, char **argv)
         "/* Trust anchor: the demo CA's PUBLIC key. Its private half is\n"
         " * deliberately absent — a PD never signs on the CA's behalf. */\n");
     emit_bytes(f, "osdp_pair_ca_pk", ca_ctx.dsa_pk, OSDP_MLDSA44_PK_LEN);
+
+    fprintf(f, "/* The demo CA's subject name and key identifier, which the peer's\n"
+               " * certificate must name as its issuer. */\n");
+    emit_bytes(f, "osdp_pair_ca_name", anchor.ca_name, anchor.ca_name_len);
+    emit_bytes(f, "osdp_pair_ca_key_id", anchor.ca_key_id, anchor.ca_key_id_len);
 
     fprintf(f, "#endif /* %s */\n", cli.guard);
     fclose(f);

@@ -56,7 +56,7 @@ extern "C" {
  * scratch buffer the PAIRR emitter needs. The driver sizes each fragment from
  * what the peer and this PD can actually take (osdp_pd_max_fragment_payload)
  * and clamps to this, so raising it costs stack and lowering it costs poll
- * round-trips: Message 2 is ~7.7 KB, which is ~62 fragments at the 128-byte
+ * round-trips: Message 2 is ~7.6 KB, which is ~62 fragments at the 128-byte
  * default and ~16 at 512.
  *
  * 512 matches OSDP_PD_BUF_LEN, so a PD on the default buffers is never
@@ -68,7 +68,7 @@ extern "C" {
 #endif
 
 /* Recommended reassembly-buffer size. The largest pairing message
- * (Message 2, PD -> ACU) is ~7.7 KB; this bounds an integrator's single
+ * (Message 2, PD -> ACU) is ~7.6 KB; this bounds an integrator's single
  * caller-owned arena with headroom and is used as the on-wire sanity
  * ceiling by the reassembler. (Exact per-message sizes are pinned in the
  * message-codec phase.) */
@@ -87,93 +87,144 @@ extern "C" {
  * OSDP framing and the 0xB0 / 0x8A code byte around the DATA it produces.
  * See osdp/osdp_multipart.h. */
 
-/* ---- C509 certificate ---------------------------------------------------
+/* ---- X.509 certificate --------------------------------------------------
  *
- * The compact CBOR "C.509" certificate used by pairing (NOT X.509). It
- * binds a device identity (802.1AR IDevID subject) to an ML-DSA-44 public
- * key and is itself ML-DSA-44 signed by an issuer (a CA, or the subject key
- * for a self-signed cert). Canonical CBOR:
+ * Devices present a standard X.509 v3 certificate (RFC 5280) in DER, with an
+ * ML-DSA-44 key and signature encoded per RFC 9881:
  *
- *   cert = [ TBS, signature ]
- *   TBS  = [ version, serialNumber, issuer, [notBefore, notAfter],
- *            [manufacturer, model, serialNumber], pubKeyAlg, publicKey,
- *            sigAlg ]
- *   signature = ML-DSA-44.Sign(issuerKey, "OSDP-C509-v1" || TBS_encoded)
- *   thumbprint = SHA-256(cert)          (over the full canonical encoding)
+ *   serialNumber   positive INTEGER, at most 20 octets
+ *   issuer         the CA's subject name; the subject itself if self-signed
+ *   validity       UTCTime through 2049, GeneralizedTime from 2050
+ *   subject        O = manufacturer, CN = model, serialNumber = serial
+ *                  number (802.1AR)
+ *   extensions     authorityKeyIdentifier (CA-issued only) and a critical
+ *                  keyUsage of digitalSignature
+ *   signature      pure ML-DSA-44, empty context, over the DER TBS
  *
- * The decoder is zero-copy: pointer fields alias the input buffer, so it
- * must outlive the decoded cert. */
+ * Only the device's own certificate is exchanged, so it must be issued
+ * directly by the trusted CA; intermediate CAs are not supported.
+ *
+ * The decoders are strict: DER only, no trailing bytes, no other algorithm,
+ * no repeated or unknown critical extension. Unknown non-critical extensions
+ * and other subject attributes are ignored. They are also zero-copy: pointer
+ * fields alias the input buffer, which must outlive the decoded cert. */
 
-#define OSDP_C509_VERSION      1U   /* the only supported version           */
-#define OSDP_C509_ALG_MLDSA44  1U   /* pubKeyAlg / sigAlg value             */
-#define OSDP_C509_SERIAL_LEN   8U   /* issuer-assigned serial number bytes  */
-
-/* Maximum accepted length for each identity / issuer text string, and the
- * resulting upper bound on the encoded TBS. Bounds the verify scratch and
- * keeps a hostile cert from forcing an unbounded copy. Device identity
- * fields are short in practice. */
+/* Longest device identity field, in characters as X.509 counts them, and the
+ * bytes that can take in UTF-8. The serial number is ASCII, so for it the two
+ * are the same. Anything longer is refused, never truncated. */
 #define OSDP_PAIR_STR_MAX      64U
-#define OSDP_C509_TBS_MAX      1536U
+#define OSDP_PAIR_NAME_MAX     (4U * OSDP_PAIR_STR_MAX)
 
-/* Signature domain separator and the well-known self-signed issuer name. */
-#define OSDP_C509_SIG_DOMAIN   "OSDP-C509-v1"
-#define OSDP_C509_SELF_ISSUER  "self"
+/* Largest accepted TBS: the largest whose certificate still fits a Message 2
+ * of OSDP_PAIR_MSG_MAX. The profile's own certificates come to about 1.6 KB,
+ * nearly all of it key; the rest is room for names and extensions added by
+ * other PKI tooling. A CA-issued certificate can use both names at full
+ * length; a self-signed one carries its subject twice, which leaves about 300
+ * bytes for the three identity fields together. */
+#define OSDP_X509_TBS_MAX      2168U
 
-typedef struct osdp_c509_cert {
-    uint64_t       version;               /* == OSDP_C509_VERSION           */
-    const uint8_t *serial;                /* OSDP_C509_SERIAL_LEN bytes     */
+/* Buffer that holds any certificate the encoder can produce: the TBS, the
+ * outer header (4), the algorithm (13), and the signature with its own
+ * header (5). */
+#define OSDP_X509_CERT_MAX     (OSDP_X509_TBS_MAX + 22U + OSDP_MLDSA44_SIG_LEN)
+
+/* Key identifier length: SHA-256 of the public key, leftmost 160 bits
+ * (RFC 7093 method 1). */
+#define OSDP_X509_KEY_ID_LEN   20U
+
+typedef struct osdp_x509_cert {
+    const uint8_t *serial;                /* big-endian, no sign octet      */
     size_t         serial_len;
-    const char    *issuer;                /* CA name, or "self"             */
+
+    /* Encoded DER Name. NULL when encoding means "same as the subject",
+     * which is what makes a certificate self-signed. */
+    const uint8_t *issuer;
     size_t         issuer_len;
-    uint64_t       not_before;            /* Unix seconds                   */
-    uint64_t       not_after;             /* Unix seconds                   */
+
+    int64_t        not_before;            /* Unix seconds                   */
+    int64_t        not_after;             /* Unix seconds                   */
+
+    /* Subject identity. An absent field has length 0; at least one must be
+     * present. manufacturer and model are UTF-8, subject_serial is limited to
+     * PrintableString: letters, digits, space and '()+,-./:=?
+     * osdp_x509_decode_ca leaves these unset. */
     const char    *manufacturer;
     size_t         manufacturer_len;
     const char    *model;
     size_t         model_len;
     const char    *subject_serial;
     size_t         subject_serial_len;
-    uint64_t       public_key_alg;        /* == OSDP_C509_ALG_MLDSA44       */
+
     const uint8_t *public_key;            /* OSDP_MLDSA44_PK_LEN bytes      */
     size_t         public_key_len;
-    uint64_t       signature_alg;         /* == OSDP_C509_ALG_MLDSA44       */
+
+    /* Extensions, NULL when absent. Encoding takes only identifiers of
+     * OSDP_X509_KEY_ID_LEN; decoding accepts any length. */
+    const uint8_t *authority_key_id;
+    size_t         authority_key_id_len;
+    const uint8_t *subject_key_id;
+    size_t         subject_key_id_len;
+
+    /* Encode a CA certificate (basicConstraints plus keyCertSign) rather than
+     * a device certificate. */
+    bool           is_ca;
+
     const uint8_t *signature;             /* OSDP_MLDSA44_SIG_LEN bytes     */
     size_t         signature_len;
 
-    /* The exact encoded TBS byte span (the signature covers
-     * "OSDP-C509-v1" || these bytes). Aliases the decode input. */
-    const uint8_t *tbs;
+    /* Set by the decoders only; the encoders ignore them. */
+    bool           has_key_usage;
+    uint8_t        key_usage;             /* first octet of the bit string  */
+    const uint8_t *subject;               /* encoded DER Name               */
+    size_t         subject_len;
+    const uint8_t *tbs;                   /* exact bytes that were signed   */
     size_t         tbs_len;
-} osdp_c509_cert_t;
+} osdp_x509_cert_t;
 
-/* Decode a full C509 certificate. Enforces the version, algorithm ids, and
- * the fixed ML-DSA-44 key / signature / serial sizes, and rejects identity
- * strings longer than OSDP_PAIR_STR_MAX. Pointer fields alias `buf`. */
-osdp_status_t osdp_c509_decode(const uint8_t *buf, size_t len,
-                               osdp_c509_cert_t *out);
+/* Decode a device certificate. Also refuses a CA certificate, a keyUsage
+ * without digitalSignature, a subject with no identity field, and an identity
+ * field longer than OSDP_PAIR_STR_MAX characters. Checks no signature. */
+osdp_status_t osdp_x509_decode(const uint8_t *buf, size_t len,
+                               osdp_x509_cert_t *out);
 
-/* Encode just the 8-element TBS array (the signing / verifying input, minus
- * the "OSDP-C509-v1" domain prefix). */
-osdp_status_t osdp_c509_encode_tbs(const osdp_c509_cert_t *cert,
+/* Decode a CA certificate: it must have basicConstraints cA, and keyCertSign
+ * if it has a keyUsage. Checks no signature. */
+osdp_status_t osdp_x509_decode_ca(const uint8_t *buf, size_t len,
+                                  osdp_x509_cert_t *out);
+
+/* Encode just the TBS, for signing somewhere other than the crypto HAL. */
+osdp_status_t osdp_x509_encode_tbs(const osdp_x509_cert_t *cert,
                                    uint8_t *buf, size_t buf_cap,
                                    size_t *written);
 
-/* Encode the full certificate [ TBS, signature ]. */
-osdp_status_t osdp_c509_encode(const osdp_c509_cert_t *cert,
+/* Encode the full certificate around an existing `signature`. */
+osdp_status_t osdp_x509_encode(const osdp_x509_cert_t *cert,
                                uint8_t *buf, size_t buf_cap,
                                size_t *written);
 
-/* Compute the certificate thumbprint = SHA-256(cert_bytes) via the HAL.
- * `cert_bytes` is the full canonical certificate encoding. */
-osdp_status_t osdp_c509_thumbprint(const osdp_pair_crypto_t *crypto,
+/* Encode and sign with the issuer's ML-DSA-44 key, held by `issuer`. The
+ * cert's own signature field is ignored. */
+osdp_status_t osdp_x509_issue(const osdp_pair_crypto_t *issuer,
+                              const osdp_x509_cert_t *cert,
+                              uint8_t *buf, size_t buf_cap,
+                              size_t *written);
+
+/* Derive a public key's identifier, for the two key-identifier extensions. */
+osdp_status_t osdp_x509_key_id(const osdp_pair_crypto_t *crypto,
+                               const uint8_t pubkey[OSDP_MLDSA44_PK_LEN],
+                               uint8_t out[OSDP_X509_KEY_ID_LEN]);
+
+/* SHA-256 of the full DER encoding: the standard certificate fingerprint, as
+ * printed by `openssl x509 -fingerprint -sha256`. */
+osdp_status_t osdp_x509_thumbprint(const osdp_pair_crypto_t *crypto,
                                    const uint8_t *cert_bytes, size_t cert_len,
                                    uint8_t out[OSDP_PAIR_HASH_LEN]);
 
 /* Verify a decoded certificate's ML-DSA-44 signature under `issuer_pubkey`
  * (a CA key, or the cert's own public_key for a self-signed cert). Returns
  * OSDP_OK iff the signature is valid. */
-osdp_status_t osdp_c509_verify(const osdp_pair_crypto_t *crypto,
-                               const osdp_c509_cert_t *cert,
+osdp_status_t osdp_x509_verify(const osdp_pair_crypto_t *crypto,
+                               const osdp_x509_cert_t *cert,
                                const uint8_t issuer_pubkey[OSDP_MLDSA44_PK_LEN]);
 
 /* ---- Key schedule -------------------------------------------------------
@@ -252,7 +303,7 @@ osdp_status_t osdp_pair_derive_scbk(
 
 /* Upper bound on the encoded Message-2 core (drives the TH2 scratch). The
  * core is nonce_p(16) + ct(1088) + cred_type + a credential that is either a
- * 32-byte thumbprint or a full C509 cert (~3.9 KB), plus CBOR headers. */
+ * 32-byte thumbprint or a full X.509 cert (~4 KB), plus CBOR headers. */
 #define OSDP_PAIR_CORE_MAX   6144U
 
 typedef struct osdp_pair_msg1 {
@@ -356,7 +407,7 @@ osdp_status_t osdp_pair_th4(const osdp_pair_crypto_t *crypto,
  * exchange step by step. The higher layers (osdp::pd / osdp::acu) wrap these
  * with fragment reassembly, timeouts, and the cleartext->OSDP 3 handoff.
  *
- * Both sides present a full C509 certificate (credential type "cert") and
+ * Both sides present a full X.509 certificate (credential type "cert") and
  * authenticate the peer against a trust anchor: either a CA public key (the
  * peer cert must be CA-signed) or a set of pinned thumbprints (the peer cert
  * must be self-consistent and its thumbprint pinned). Thumbprint-reference
@@ -370,14 +421,29 @@ osdp_status_t osdp_pair_th4(const osdp_pair_crypto_t *crypto,
 #define OSDP_PAIR_STATUS_POLICY       0x03U
 #define OSDP_PAIR_STATUS_PROTOCOL     0x04U
 
-/* Trust anchor: set exactly one of `ca_pubkey` or the pinned set. */
+/* Trust anchor: set exactly one of `ca_pubkey` or the pinned set.
+ *
+ * With a CA, `ca_name` additionally requires the peer to name that CA as its
+ * issuer, and `ca_key_id` requires the peer's authorityKeyIdentifier, if it
+ * has one, to match. Leave them NULL to check the signature alone.
+ * osdp_pair_trust_ca_cert fills in all three from the CA's certificate. */
 typedef struct osdp_pair_trust {
     const uint8_t *ca_pubkey;   /* ML-DSA-44 CA key (1312), or NULL         */
+    const uint8_t *ca_name;     /* the CA's encoded DER subject, or NULL    */
+    size_t         ca_name_len;
+    const uint8_t *ca_key_id;   /* the CA's subjectKeyIdentifier, or NULL   */
+    size_t         ca_key_id_len;
     const uint8_t (*pinned_thumbprints)[OSDP_PAIR_HASH_LEN]; /* or NULL      */
     size_t         pinned_count;
 } osdp_pair_trust_t;
 
-/* This side's credential to present: its encoded C509 certificate. The
+/* Trust the CA described by a DER certificate. The certificate is trusted
+ * because the caller supplies it, so its own signature and validity are not
+ * checked. `out` aliases `der`, which must outlive it. */
+osdp_status_t osdp_pair_trust_ca_cert(const uint8_t *der, size_t len,
+                                      osdp_pair_trust_t *out);
+
+/* This side's credential to present: its DER X.509 certificate. The
  * matching ML-DSA-44 signing key lives in the crypto HAL's `user` context. */
 typedef struct osdp_pair_local {
     const uint8_t *cert;
@@ -388,9 +454,9 @@ typedef struct osdp_pair_local {
 typedef struct osdp_pair_peer {
     uint8_t pubkey[OSDP_MLDSA44_PK_LEN];
     uint8_t thumbprint[OSDP_PAIR_HASH_LEN];
-    char    manufacturer[OSDP_PAIR_STR_MAX]; size_t manufacturer_len;
-    char    model[OSDP_PAIR_STR_MAX];        size_t model_len;
-    char    serial[OSDP_PAIR_STR_MAX];       size_t serial_len;
+    char    manufacturer[OSDP_PAIR_NAME_MAX]; size_t manufacturer_len;
+    char    model[OSDP_PAIR_NAME_MAX];        size_t model_len;
+    char    serial[OSDP_PAIR_STR_MAX];        size_t serial_len;
 } osdp_pair_peer_t;
 
 /* ---- PD responder ---- */
