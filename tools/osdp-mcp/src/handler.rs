@@ -28,8 +28,8 @@ use std::time::Instant;
 
 use osdp_embedded::messages::{
     Keyset, Out, Pdid, OSDP_CMD_BUZ, OSDP_CMD_ID, OSDP_CMD_KEYSET, OSDP_CMD_LED, OSDP_CMD_OUT,
-    OSDP_CMD_POLL, OSDP_CMD_TEXT, OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_NAK_UNKNOWN_CMD, OSDP_REPLY_ACK,
-    OSDP_REPLY_PDID,
+    OSDP_CMD_POLL, OSDP_CMD_TEXT, OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_KEYSET_KEY_TYPE_SCBK_AES256,
+    OSDP_NAK_UNKNOWN_CMD, OSDP_REPLY_ACK, OSDP_REPLY_PDID,
 };
 use osdp_embedded::pd::{
     CommandHandler, ComsetHandler, FileFragment, FileReceiver, FileReject, Reply,
@@ -38,6 +38,7 @@ use osdp_embedded::pd::{
 use crate::events::{self, EventQueue};
 use crate::log::{Direction, LogInner};
 use crate::overrides::{self, OverrideMap, OverrideReply};
+use crate::pd_actor::ScConfig;
 use crate::serial_transport::BaudControl;
 use crate::status::SharedStatus;
 
@@ -171,8 +172,9 @@ pub fn default_pdid() -> Pdid {
 pub type DropCounter = Arc<AtomicU32>;
 
 /// A KEYSET-rotated SCBK captured by the handler, waiting for the actor
-/// loop to fold it into the remembered SC config. `None` means no pending
-/// rotation.
+/// loop to make it the remembered SC config. `None` means no pending
+/// rotation. It is held as the config the PD should be rebuilt with, so an
+/// OSDP 3 key stays an OSDP 3 key.
 ///
 /// The C library rotates the PD's live SCBK in place for a well-formed
 /// `osdp_KEYSET`, but the actor tracks the SC posture separately (in
@@ -182,7 +184,7 @@ pub type DropCounter = Arc<AtomicU32>;
 /// breaking Secure Channel exactly after an ACU keys the PD — which is the
 /// whole point of a KEYSET. Written by the handler on an accepted KEYSET;
 /// drained once per tick by the actor loop.
-pub type SharedKeyRotation = Arc<Mutex<Option<[u8; 16]>>>;
+pub type SharedKeyRotation = Arc<Mutex<Option<ScConfig>>>;
 
 /// The PD identity reported in the `osdp_PDID` (0x45) reply. Shared
 /// (`Arc<Mutex<_>>`) so the `pd_get_pdid` / `pd_set_pdid` tools on the
@@ -433,25 +435,28 @@ impl CommandHandler for DefaultHandler {
             }
             OSDP_CMD_LED | OSDP_CMD_BUZ | OSDP_CMD_TEXT => (OSDP_REPLY_ACK, 0),
             OSDP_CMD_KEYSET => {
-                // The C library rotates the PD's live SCBK in place for a
-                // well-formed SCBK KEYSET (and NAKs a malformed one,
-                // keeping the old key). Mirror that acceptance test and
-                // stash the rotated key so the actor loop can update its
+                // The C library rotates the PD's live SCBK in place once we
+                // ACK, and has already refused a key the current channel
+                // cannot use, so whatever arrives here is about to take
+                // effect. Stash it so the actor loop can update its
                 // remembered SC config; otherwise a later rebuild (Power
-                // Cycle / stop-start) would re-apply the install-time
-                // SCBK-D and drop the new key, breaking Secure Channel
-                // right after the ACU keyed the PD. We still just ACK —
-                // the core applies the rotation on the way out.
-                if let Ok(ks) = Keyset::decode(payload) {
-                    if ks.key_type == OSDP_KEYSET_KEY_TYPE_SCBK
-                        && ks.key_length == 16
-                        && ks.key_data.len() == 16
-                    {
-                        let mut key = [0u8; 16];
-                        key.copy_from_slice(ks.key_data);
-                        if let Ok(mut cell) = self.key_rotation.lock() {
-                            *cell = Some(key);
+                // Cycle / stop-start) would re-apply the key the PD was
+                // configured with, breaking Secure Channel right after the
+                // ACU keyed the PD.
+                let rotated = Keyset::decode(payload)
+                    .ok()
+                    .and_then(|ks| match ks.key_type {
+                        OSDP_KEYSET_KEY_TYPE_SCBK => {
+                            ks.key_data.try_into().ok().map(ScConfig::Scbk)
                         }
+                        OSDP_KEYSET_KEY_TYPE_SCBK_AES256 => {
+                            ks.key_data.try_into().ok().map(ScConfig::Scbk2)
+                        }
+                        _ => None,
+                    });
+                if rotated.is_some() {
+                    if let Ok(mut cell) = self.key_rotation.lock() {
+                        *cell = rotated;
                     }
                 }
                 (OSDP_REPLY_ACK, 0)

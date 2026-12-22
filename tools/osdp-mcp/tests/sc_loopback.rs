@@ -24,7 +24,8 @@ use std::sync::{Arc as StdArc, Arc, Mutex};
 use osdp_embedded::acu::{Acu, ReplyEvent, ReplyHandler};
 use osdp_embedded::messages::{
     Keypad, Keyset, OSDP_CMD_ID, OSDP_CMD_KEYSET, OSDP_CMD_POLL, OSDP_KEYSET_KEY_TYPE_SCBK,
-    OSDP_REPLY_ACK, OSDP_REPLY_KEYPAD, OSDP_REPLY_PDID,
+    OSDP_KEYSET_KEY_TYPE_SCBK_AES256, OSDP_REPLY_ACK, OSDP_REPLY_KEYPAD, OSDP_REPLY_NAK,
+    OSDP_REPLY_PDID,
 };
 use osdp_embedded::pd::Pd;
 use osdp_embedded::sc::{
@@ -37,6 +38,7 @@ use osdp_mcp::events;
 use osdp_mcp::handler;
 use osdp_mcp::log::{Direction, EffectiveFilter, LogInner};
 use osdp_mcp::overrides;
+use osdp_mcp::pd_actor::ScConfig;
 
 #[derive(Default)]
 struct Wire {
@@ -499,19 +501,17 @@ fn keyset_rotation_survives_power_cycle() {
     assert!(pd.sc_established(), "KEYSET tore the SC session down");
 
     // (1) The osdp-mcp handler captured the rotated key for the actor.
-    let captured_key = key_rotation
-        .lock()
-        .unwrap()
-        .as_ref()
-        .copied()
-        .expect("handler did not capture the rotated SCBK from KEYSET");
+    let captured_key = match key_rotation.lock().unwrap().take() {
+        Some(ScConfig::Scbk(key)) => key,
+        other => panic!("handler did not capture the rotated SCBK from KEYSET: {other:?}"),
+    };
     assert_eq!(
         captured_key, NEW_SCBK,
         "captured SCBK does not match the KEYSET key"
     );
 
     // ---- Power Cycle: rebuild the PD with the *captured* key ----
-    // Mirrors the actor folding the cell into `ScConfig::Scbk(key)` and
+    // Mirrors the actor making the cell its remembered config and
     // `open_pd` calling `set_sc_scbk`. A fresh serial buffer on a real
     // reopen → clear the in-process wire.
     drop(pd);
@@ -553,6 +553,108 @@ fn keyset_rotation_survives_power_cycle() {
         acu.is_pd_sc_established(PD_ADDRESS),
         "ACU failed to re-handshake with the rotated SCBK after Power Cycle"
     );
+}
+
+/// The same for OSDP 3, whose key is a different type and length. The handler
+/// used to capture only OSDP 2 keys, so an OSDP 3 PD forgot a rotated key on
+/// a Power Cycle, and an OSDP 2 key the C core had refused would have brought
+/// it back up as an OSDP 2 PD.
+#[cfg(feature = "crypto-rustcrypto")]
+#[test]
+fn osdp3_keyset_rotation_survives_power_cycle() {
+    use osdp_mcp::crypto::rustcrypto::RustCryptoOsdp3Backend;
+
+    const OLD_KEY: [u8; 32] = [0x31; 32];
+    const NEW_KEY: [u8; 32] = [0xA7; 32];
+
+    let wire = Rc::new(RefCell::new(Wire::default()));
+    let key_rotation: handler::SharedKeyRotation = StdArc::new(Mutex::new(None));
+    let make_pd = |key: &[u8; 32]| {
+        let mut pd = Pd::new(PD_ADDRESS);
+        pd.set_transport(WireAdapter::<true> {
+            wire: Rc::clone(&wire),
+        });
+        pd.set_command_handler(
+            handler::DefaultHandler::new(
+                Arc::new(Mutex::new(handler::PdStats::default())),
+                StdArc::new(LogInner::new(16)),
+                overrides::new_map(),
+                events::new_queue(),
+                StdArc::new(std::sync::atomic::AtomicU32::new(0)),
+                PD_ADDRESS,
+            )
+            .with_key_rotation(StdArc::clone(&key_rotation)),
+        );
+        pd.set_osdp3_crypto(RustCryptoOsdp3Backend::new());
+        pd.set_osdp3_cuid(&cuid_from_default_pdid());
+        pd.set_osdp3_scbk(key);
+        pd
+    };
+
+    let captured = Rc::new(RefCell::new(Captured::default()));
+    let mut acu = Acu::new(1);
+    acu.set_transport(WireAdapter::<false> {
+        wire: Rc::clone(&wire),
+    });
+    acu.set_reply_handler(ReplyCapture {
+        inner: Rc::clone(&captured),
+    });
+    acu.set_osdp3_crypto(RustCryptoOsdp3Backend::new());
+    acu.register_pd(0, PD_ADDRESS).expect("register_pd");
+    acu.set_pd_osdp3_scbk(PD_ADDRESS, &OLD_KEY)
+        .expect("set_pd_osdp3_scbk");
+
+    let mut pd = make_pd(&OLD_KEY);
+    acu.start_osdp3_handshake(PD_ADDRESS)
+        .expect("start_osdp3_handshake");
+    cycle(&mut pd, &mut acu, 8);
+    assert!(pd.osdp3_established(), "first handshake never established");
+
+    let send_keyset = |pd: &mut Pd, acu: &mut Acu, key_type: u8, key: &[u8]| {
+        let ks = Keyset {
+            key_type,
+            key_length: key.len() as u8,
+            key_data: key,
+        };
+        let mut buf = [0u8; 2 + 32];
+        let n = ks.build(&mut buf).expect("build KEYSET payload");
+        captured.borrow_mut().replies.clear();
+        acu.send_command(PD_ADDRESS, OSDP_CMD_KEYSET, &buf[..n])
+            .expect("send KEYSET");
+        cycle(pd, acu, 4);
+        let reply = captured.borrow().replies[0].2;
+        reply
+    };
+
+    // An OSDP 2 key is refused, so there is nothing to remember.
+    let reply = send_keyset(&mut pd, &mut acu, OSDP_KEYSET_KEY_TYPE_SCBK, &[0x55; 16]);
+    assert_eq!(reply, OSDP_REPLY_NAK);
+    assert!(key_rotation.lock().unwrap().is_none());
+
+    // An OSDP 3 key is accepted and remembered as one.
+    let reply = send_keyset(
+        &mut pd,
+        &mut acu,
+        OSDP_KEYSET_KEY_TYPE_SCBK_AES256,
+        &NEW_KEY,
+    );
+    assert_eq!(reply, OSDP_REPLY_ACK);
+    let captured_key = match key_rotation.lock().unwrap().take() {
+        Some(ScConfig::Scbk2(key)) => key,
+        other => panic!("handler did not capture the rotated OSDP 3 SCBK: {other:?}"),
+    };
+
+    // Power Cycle: the rebuilt PD handshakes with the captured key.
+    drop(pd);
+    wire.borrow_mut().a2p.clear();
+    wire.borrow_mut().p2a.clear();
+    let mut pd = make_pd(&captured_key);
+    acu.set_pd_osdp3_scbk(PD_ADDRESS, &NEW_KEY)
+        .expect("set_pd_osdp3_scbk");
+    acu.start_osdp3_handshake(PD_ADDRESS)
+        .expect("start_osdp3_handshake");
+    cycle(&mut pd, &mut acu, 8);
+    assert!(pd.osdp3_established(), "rebuilt PD lost the rotated key");
 }
 
 // Silence the unused_imports warning for AES_KEY_LEN / AES_BLOCK_LEN

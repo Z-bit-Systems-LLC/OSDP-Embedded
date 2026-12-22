@@ -463,15 +463,18 @@ impl ComsetCmd {
     }
 }
 
-/// Key-type values for [`Keyset`]. Spec v2.2 baseline only defines
-/// SCBK; other values are reserved.
+/// [`Keyset`] key type for the 16-byte AES-128 SCBK of OSDP 2, the only one
+/// the v2.2 baseline defines.
 pub const OSDP_KEYSET_KEY_TYPE_SCBK: u8 = 0x01;
+/// [`Keyset`] key type for the 32-byte AES-256 SCBK of OSDP 3.
+pub const OSDP_KEYSET_KEY_TYPE_SCBK_AES256: u8 = 0x02;
 
 /// `osdp_KEYSET` (0x75) — rotate the PD's Secure Channel Base Key.
 ///
 /// Wire layout per spec Annex B: 2-byte header (`key_type`,
 /// `key_length`) followed by `key_length` bytes of new key material.
-/// For SCBK rotation, `key_type = 0x01` and `key_length = 16`.
+/// For SCBK rotation, `key_type = 0x01` and `key_length = 16`, or in an
+/// OSDP 3 session `key_type = 0x02` and `key_length = 32`.
 ///
 /// The PD-side state machine in [`crate::pd::Pd`] refuses a key it
 /// cannot use before the command handler sees it, and applies the rest

@@ -777,18 +777,17 @@ fn actor_loop(
             // Fold a KEYSET-rotated SCBK (captured by the handler during
             // the tick above) into the remembered SC config, so a later
             // rebuild — Power Cycle (force_session_loss) or stop/start —
-            // comes back up with the operational key instead of reverting
-            // to the install-time SCBK-D and breaking Secure Channel.
+            // comes back up with the rotated key instead of reverting to
+            // the one it was configured with and breaking Secure Channel.
             // Both `s.sc` (replayed by force_session_loss) and
             // `last_config` (replayed by Start) must move together.
-            // Guarded on `s.sc.is_some()`: a KEYSET on a clear-text PD is
-            // NAKed by the core and must not flip us into operational SC.
-            if let Some(key) = key_rotation.lock().ok().and_then(|mut c| c.take()) {
+            // Guarded on `s.sc.is_some()`: a KEYSET must not turn a PD that
+            // was configured without Secure Channel into a secure one.
+            if let Some(rotated) = key_rotation.lock().ok().and_then(|mut c| c.take()) {
                 if s.sc.is_some() {
-                    let rotated = Some(ScConfig::Scbk(key));
-                    s.sc = rotated.clone();
+                    s.sc = Some(rotated.clone());
                     if let Some(cfg) = last_config.as_mut() {
-                        cfg.sc = rotated;
+                        cfg.sc = Some(rotated);
                     }
                     tracing::info!(
                         "osdp_KEYSET accepted: SCBK rotated; remembered SC config is now \
