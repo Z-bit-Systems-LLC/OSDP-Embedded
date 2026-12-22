@@ -876,7 +876,7 @@ static size_t max_payload_for_cap(const osdp_pd_t *pd, size_t cap)
         shape.has_scb    = true;
         shape.scb_length = OSDP_SCB_MIN_LEN;
         shape.scb_type   = OSDP_SCS_28;   /* data-bearing PD→ACU */
-        s = osdp3_max_payload(&shape, pd->tx_cap, &max);
+        s = osdp3_max_payload(&shape, cap, &max);
     } else if (pd->sc.session.established) {
         shape.has_scb    = true;
         shape.scb_length = OSDP_SCB_MIN_LEN;

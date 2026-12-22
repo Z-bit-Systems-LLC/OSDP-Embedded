@@ -1105,6 +1105,48 @@ static void test_filetransfer_under_osdp3_is_library_handled(void)
     TEST_ASSERT_EQUAL_INT16(OSDP_FTSTAT_PROCESSED, st.status_detail);
 }
 
+/* A fragment has to fit the ACU's receive buffer in an OSDP 3 session too, not
+ * just the PD's transmit buffer. The answer is checked against a real frame:
+ * that size stays within the limit, and one byte more does not. */
+static void test_max_fragment_payload_honours_the_acu_size_under_osdp3(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+    osdp3_session_t acu;
+    perform_osdp3_handshake(&pd, &m, &acu);
+
+    const size_t limit = osdp_pd_acu_rx_size(&pd);   /* the 128-byte default */
+    TEST_ASSERT_LESS_THAN_size_t(pd.tx_cap, limit);
+    const size_t fragment = osdp_pd_max_fragment_payload(&pd);
+    TEST_ASSERT_GREATER_THAN_size_t(0, fragment);
+
+    static const uint8_t body[256] = { 0 };
+    static uint8_t       wire[512];
+    for (size_t extra = 0; extra <= 1; extra++) {
+        osdp_frame_t reply = {0};
+        reply.address     = PD_ADDR;
+        reply.reply       = true;
+        reply.sequence    = 1;
+        reply.integrity   = OSDP_INTEGRITY_CRC;
+        reply.has_scb     = true;
+        reply.scb_length  = OSDP_SCB_MIN_LEN;
+        reply.scb_type    = OSDP_SCS_28;
+        reply.code        = OSDP_REPLY_MFGREP;
+        reply.payload     = body;
+        reply.payload_len = OSDP_MP_HEADER_BYTES + fragment + extra;
+        TEST_ASSERT_LESS_OR_EQUAL_size_t(sizeof(body), reply.payload_len);
+
+        size_t written = 0;
+        TEST_ASSERT_EQUAL(OSDP_OK,
+            osdp3_wrap_frame(osdp3_test_crypto(), &pd.osdp3.session, &reply,
+                             wire, sizeof(wire), &written));
+        /* The sizing helpers count the marking byte against the limit. */
+        TEST_ASSERT_EQUAL(extra == 0, written <= limit);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1134,5 +1176,6 @@ int main(void)
     RUN_TEST(test_osdp3_keyed_pd_allows_discovery_cleartext_before_sc);
     RUN_TEST(test_comset_under_osdp3_is_library_handled);
     RUN_TEST(test_filetransfer_under_osdp3_is_library_handled);
+    RUN_TEST(test_max_fragment_payload_honours_the_acu_size_under_osdp3);
     return UNITY_END();
 }
