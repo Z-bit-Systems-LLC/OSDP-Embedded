@@ -80,8 +80,13 @@ pub struct Reply<'a> {
 ///   - `Ok(reply)` — the PD will frame and transmit `reply`.
 ///   - `Err(Error::NotSupported)` — the PD will send NAK 0x03 (Unknown
 ///     Command Code).
-///   - any other `Err(...)` — the PD treats it as an internal error
-///     and drops the command silently.
+///   - `Err(Error::BadPayload)` or `Err(Error::BadLength)` — the PD will
+///     send NAK 0x02 (bad command length).
+///   - `Err(Error::InvalidArg)` — the PD will send NAK 0x09 (unable to
+///     process command record).
+///   - any other `Err(...)` variant — the PD treats it as an internal
+///     error and drops the command silently. The ACU is left to time out,
+///     so prefer one of the above where it fits.
 pub trait CommandHandler: 'static {
     fn handle<'a>(&'a mut self, cmd_code: u8, payload: &[u8]) -> Result<Reply<'a>>;
 }

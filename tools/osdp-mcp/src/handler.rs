@@ -15,14 +15,14 @@
 //! [`DefaultComsetHandler`] instead, registered in the actor). CAP is
 //! answered directly from the capability set bound via `Pd::set_pdcap`
 //! (`pd_actor::open_pd` binds it unconditionally). One consequence: the
-//! override / fault-injection tools can't target either, the same as the
-//! SC handshake.
+//! override tools can't target either, the same as the SC handshake.
+//! `drop_next_n_replies` can, because it works at the transport
+//! ([`crate::reply_drop`]).
 //!
 //! Later milestones add an override table the agent can populate via
 //! `set_reply_for` etc.; the override check will be wired into the
 //! match below.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -166,11 +166,6 @@ pub fn default_pdid() -> Pdid {
     }
 }
 
-/// Atomic counter tracking how many upcoming replies the handler
-/// should swallow silently. Shared with the actor / PdHandle so
-/// `drop_next_n_replies` can write it while the handler decrements.
-pub type DropCounter = Arc<AtomicU32>;
-
 /// A KEYSET-rotated SCBK captured by the handler, waiting for the actor
 /// loop to make it the remembered SC config. `None` means no pending
 /// rotation. It is held as the config the PD should be rebuilt with, so an
@@ -210,7 +205,6 @@ pub struct DefaultHandler {
     log: Arc<LogInner>,
     overrides: OverrideMap,
     events: EventQueue,
-    drop_remaining: DropCounter,
     pd_address: u8,
     epoch: Instant,
     /// Where an accepted KEYSET stashes its rotated SCBK for the actor
@@ -236,7 +230,6 @@ impl DefaultHandler {
         log: Arc<LogInner>,
         overrides: OverrideMap,
         events: EventQueue,
-        drop_remaining: DropCounter,
         pd_address: u8,
     ) -> Self {
         Self::with_pdid(
@@ -245,7 +238,6 @@ impl DefaultHandler {
             log,
             overrides,
             events,
-            drop_remaining,
             pd_address,
         )
     }
@@ -260,7 +252,6 @@ impl DefaultHandler {
         log: Arc<LogInner>,
         overrides: OverrideMap,
         events: EventQueue,
-        drop_remaining: DropCounter,
         pd_address: u8,
     ) -> Self {
         Self {
@@ -270,7 +261,6 @@ impl DefaultHandler {
             log,
             overrides,
             events,
-            drop_remaining,
             pd_address,
             epoch: Instant::now(),
             key_rotation: Arc::new(Mutex::new(None)),
@@ -309,8 +299,9 @@ impl DefaultHandler {
         if ov.payload.len() > self.scratch.len() {
             // Programmer error — replies shouldn't exceed
             // OSDP_PD_BUF_LEN. Drop silently rather than panic;
-            // the agent will see the absence of a reply.
-            return Err(osdp_embedded::Error::BadPayload);
+            // the agent will see the absence of a reply. (`BadPayload`
+            // would not be silent: the C library answers it NAK 0x02.)
+            return Err(osdp_embedded::Error::BufferTooSmall);
         }
         self.scratch[..ov.payload.len()].copy_from_slice(&ov.payload);
         if let Ok(mut s) = self.stats.lock() {
@@ -332,26 +323,6 @@ impl DefaultHandler {
             payload: reply_payload,
         })
     }
-
-    /// Consume one pending drop, if any: decrement `drop_remaining` when it
-    /// is non-zero and report whether it was. A hand-rolled CAS loop rather
-    /// than `fetch_update`, which newer toolchains deprecate in favour of
-    /// `try_update` — a name too new for the workspace's 1.70 MSRV.
-    fn take_drop_credit(&self) -> bool {
-        let mut n = self.drop_remaining.load(Ordering::Relaxed);
-        while n > 0 {
-            match self.drop_remaining.compare_exchange_weak(
-                n,
-                n - 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => n = actual,
-            }
-        }
-        false
-    }
 }
 
 impl CommandHandler for DefaultHandler {
@@ -362,19 +333,6 @@ impl CommandHandler for DefaultHandler {
         // if we end up returning an error below.
         self.log
             .push(Direction::Cmd, self.pd_address, cmd_code, payload, now);
-
-        // Fault injection: drop the next N replies silently.
-        // Returning a non-NotSupported error makes the C library
-        // skip emitting a reply (see osdp_embedded::pd docs), which
-        // is exactly the "PD went deaf" scenario for testing the
-        // ACU's offline-detection path.
-        if self.take_drop_credit() {
-            if let Ok(mut s) = self.stats.lock() {
-                s.last_command_at_ms = Some(now);
-                s.last_cmd_code = Some(cmd_code);
-            }
-            return Err(osdp_embedded::Error::BadPayload);
-        }
 
         // Override table wins over events and over the default
         // behavior. take_for both pops scripted steps and clones the
@@ -506,54 +464,5 @@ impl CommandHandler for DefaultHandler {
             code: reply_code,
             payload: reply_payload,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::events;
-    use crate::log::LogInner;
-    use crate::overrides;
-    use osdp_embedded::pd::CommandHandler;
-
-    fn make_handler(drops: u32) -> (DefaultHandler, DropCounter) {
-        let stats = Arc::new(Mutex::new(PdStats::default()));
-        let log = Arc::new(LogInner::new(16));
-        let ovmap = overrides::new_map();
-        let evq = events::new_queue();
-        let drop_counter: DropCounter = Arc::new(AtomicU32::new(drops));
-        let h = DefaultHandler::new(stats, log, ovmap, evq, Arc::clone(&drop_counter), 0x10);
-        (h, drop_counter)
-    }
-
-    #[test]
-    fn drop_counter_silences_n_replies_then_resumes() {
-        let (mut h, drops) = make_handler(2);
-
-        // First two POLLs return Err(BadPayload), which causes the C
-        // library to drop the reply silently.
-        let r1 = h.handle(OSDP_CMD_POLL, &[]);
-        assert!(matches!(r1, Err(osdp_embedded::Error::BadPayload)));
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-
-        let r2 = h.handle(OSDP_CMD_POLL, &[]);
-        assert!(matches!(r2, Err(osdp_embedded::Error::BadPayload)));
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
-
-        // Third POLL goes through to the default ACK behavior.
-        let r3 = h.handle(OSDP_CMD_POLL, &[]).expect("third POLL ok");
-        assert_eq!(r3.code, OSDP_REPLY_ACK);
-        assert!(r3.payload.is_empty());
-        // Counter stays at 0 — no underflow.
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn drop_counter_zero_passes_through() {
-        let (mut h, drops) = make_handler(0);
-        let r = h.handle(OSDP_CMD_POLL, &[]).unwrap();
-        assert_eq!(r.code, OSDP_REPLY_ACK);
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
     }
 }

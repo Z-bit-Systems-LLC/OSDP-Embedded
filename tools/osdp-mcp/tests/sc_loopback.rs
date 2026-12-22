@@ -157,7 +157,6 @@ fn run_sc_round_trip(sel: Selector) {
     let log = StdArc::new(LogInner::new(128));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
     let mut pd = Pd::new(PD_ADDRESS);
     pd.set_transport(WireAdapter::<true> {
         wire: Rc::clone(&wire),
@@ -167,7 +166,6 @@ fn run_sc_round_trip(sel: Selector) {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         PD_ADDRESS,
     ));
     pd.set_sc_crypto(BoxedSc(fresh_crypto(sel)));
@@ -263,7 +261,6 @@ fn pd_replies_to_empty_poll_with_data_bearing_event_under_sc() {
     let log = StdArc::new(LogInner::new(128));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
     let mut pd = Pd::new(PD_ADDRESS);
     pd.set_transport(WireAdapter::<true> {
         wire: Rc::clone(&wire),
@@ -273,7 +270,6 @@ fn pd_replies_to_empty_poll_with_data_bearing_event_under_sc() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         PD_ADDRESS,
     ));
     pd.set_sc_crypto(BoxedSc(fresh_crypto(sel)));
@@ -430,7 +426,6 @@ fn keyset_rotation_survives_power_cycle() {
     let log = StdArc::new(LogInner::new(128));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
     // The cell the actor would own; we hold a clone to observe the capture.
     let key_rotation: handler::SharedKeyRotation = StdArc::new(Mutex::new(None));
 
@@ -444,7 +439,6 @@ fn keyset_rotation_survives_power_cycle() {
             StdArc::clone(&log),
             StdArc::clone(&ovmap),
             StdArc::clone(&evq),
-            StdArc::clone(&drops),
             PD_ADDRESS,
         )
         .with_key_rotation(StdArc::clone(&key_rotation)),
@@ -529,7 +523,6 @@ fn keyset_rotation_survives_power_cycle() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         PD_ADDRESS,
     ));
     pd2.set_sc_crypto(BoxedSc(fresh_crypto(sel)));
@@ -580,7 +573,6 @@ fn osdp3_keyset_rotation_survives_power_cycle() {
                 StdArc::new(LogInner::new(16)),
                 overrides::new_map(),
                 events::new_queue(),
-                StdArc::new(std::sync::atomic::AtomicU32::new(0)),
                 PD_ADDRESS,
             )
             .with_key_rotation(StdArc::clone(&key_rotation)),

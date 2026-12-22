@@ -12,12 +12,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use osdp_embedded::acu::{Acu, ReplyEvent, ReplyHandler};
 use osdp_embedded::messages::{
-    BuzCmd, Keypad, Led, LedRecord, Pdcap, Pdid, Raw, OSDP_CMD_BUZ, OSDP_CMD_CAP, OSDP_CMD_ID,
-    OSDP_CMD_LED, OSDP_CMD_POLL, OSDP_REPLY_ACK, OSDP_REPLY_KEYPAD, OSDP_REPLY_LSTATR,
+    BuzCmd, Keypad, Led, LedRecord, Pdcap, PdcapRecord, Pdid, Raw, OSDP_CMD_BUZ, OSDP_CMD_CAP,
+    OSDP_CMD_ID, OSDP_CMD_LED, OSDP_CMD_POLL, OSDP_REPLY_ACK, OSDP_REPLY_KEYPAD, OSDP_REPLY_LSTATR,
     OSDP_REPLY_PDCAP, OSDP_REPLY_PDID, OSDP_REPLY_RAW,
 };
 use osdp_embedded::pd::{LedColor, Pd, PdcapTemplate};
@@ -30,6 +31,7 @@ use osdp_mcp::events;
 use osdp_mcp::handler;
 use osdp_mcp::log::{Direction, EffectiveFilter, LogInner};
 use osdp_mcp::overrides;
+use osdp_mcp::reply_drop::{DropCounter, ReplyDropper};
 use std::sync::Arc as StdArc;
 
 #[derive(Default)]
@@ -99,7 +101,6 @@ fn pdid_edit_reflected_in_next_id_reply() {
     let log = StdArc::new(LogInner::new(16));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
 
     // Shared PDID, owned here and by the handler — exactly how the actor
     // wires it so `pd_set_pdid` can mutate a live PD's identity.
@@ -115,7 +116,6 @@ fn pdid_edit_reflected_in_next_id_reply() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         0x10,
     ));
 
@@ -173,15 +173,12 @@ fn pdid_edit_reflected_in_next_id_reply() {
 /// `pd_reset_pdcap` tools.
 #[test]
 fn pdcap_edit_reflected_in_next_cap_reply() {
-    use osdp_embedded::messages::PdcapRecord;
-
     let wire = Rc::new(RefCell::new(Wire::default()));
 
     let stats = Arc::new(Mutex::new(handler::PdStats::default()));
     let log = StdArc::new(LogInner::new(16));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
 
     let mut pd = Pd::new(0x10);
     pd.set_transport(WireAdapter::<true> {
@@ -193,7 +190,6 @@ fn pdcap_edit_reflected_in_next_cap_reply() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         0x10,
     ));
 
@@ -272,7 +268,6 @@ fn default_handler_handles_baseline() {
     let log = StdArc::new(LogInner::new(64));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
     let mut pd = Pd::new(0x10);
     pd.set_transport(WireAdapter::<true> {
         wire: Rc::clone(&wire),
@@ -282,7 +277,6 @@ fn default_handler_handles_baseline() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         0x10,
     ));
     // osdp_CAP is answered directly from here, never reaching the handler
@@ -479,10 +473,116 @@ fn default_handler_handles_baseline() {
     let (_, cmd, reply, payload) = &cap.log[3];
     assert_eq!((*cmd, *reply), (OSDP_CMD_POLL, OSDP_REPLY_ACK));
     assert!(payload.is_empty());
-    // Drop counter wasn't touched in this test path; covered by the
-    // separate handler-level unit test (handler::tests::drop_counter…).
-    drop(cap);
-    let _ = drops;
+}
+
+/// `drop_next_n_replies` loses replies the way a bad line does: nothing is
+/// sent, each lost reply uses up one of the N, and an ACU that repeats the
+/// command gets the reply it missed once the count has run out.
+///
+/// The PD used to answer NAK 0x02 instead of staying silent.
+#[test]
+fn dropped_replies_are_silent_and_a_retry_recovers_them() {
+    let wire = Rc::new(RefCell::new(Wire::default()));
+    let log = StdArc::new(LogInner::new(16));
+    let drops: DropCounter = StdArc::new(AtomicU32::new(0));
+
+    let mut pd = Pd::new(0x10);
+    pd.set_transport(ReplyDropper::new(
+        WireAdapter::<true> {
+            wire: Rc::clone(&wire),
+        },
+        StdArc::clone(&drops),
+    ));
+    pd.set_command_handler(handler::DefaultHandler::new(
+        Arc::new(Mutex::new(handler::PdStats::default())),
+        StdArc::clone(&log),
+        overrides::new_map(),
+        events::new_queue(),
+        0x10,
+    ));
+    // osdp_CAP is answered by the C library, so its reply never passes
+    // through the handler. It has to be droppable all the same.
+    pd.set_pdcap(&[PdcapRecord {
+        function_code: 4,
+        compliance_level: 1,
+        num_objects: 1,
+    }])
+    .expect("pdcap should validate");
+
+    let captured = Rc::new(RefCell::new(Captured::default()));
+    let mut acu = Acu::new(1);
+    acu.set_transport(WireAdapter::<false> {
+        wire: Rc::clone(&wire),
+    });
+    acu.set_reply_handler(ReplyCapture {
+        inner: Rc::clone(&captured),
+    });
+    acu.register_pd(0, 0x10).expect("register_pd");
+
+    // Past SQN 0, whose frames never count as a repeat.
+    acu.send_command(0x10, OSDP_CMD_POLL, &[]).unwrap();
+    cycle(&mut pd, &mut acu, 2);
+    assert_eq!(captured.borrow().log.len(), 1);
+
+    for (cmd, expected) in [
+        (OSDP_CMD_ID, OSDP_REPLY_PDID),
+        (OSDP_CMD_CAP, OSDP_REPLY_PDCAP),
+    ] {
+        captured.borrow_mut().log.clear();
+        drops.store(2, Ordering::Relaxed);
+        acu.send_command(0x10, cmd, &[0x00]).unwrap();
+        let frame = wire.borrow().a2p.clone();
+
+        for left in [1, 0] {
+            pd.tick();
+            assert!(wire.borrow().p2a.is_empty(), "the reply reached the wire");
+            assert_eq!(drops.load(Ordering::Relaxed), left);
+            // The ACU heard nothing and repeats the identical frame.
+            wire.borrow_mut().a2p.extend_from_slice(&frame);
+        }
+
+        cycle(&mut pd, &mut acu, 1);
+        assert_eq!(captured.borrow().log.len(), 1);
+        assert_eq!(captured.borrow().log[0].2, expected);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+    }
+
+    // The command was carried out once, however often it was repeated.
+    let page = log.snapshot(0, 100, EffectiveFilter::Exclude(vec![]));
+    let ids = page
+        .entries
+        .iter()
+        .filter(|e| e.direction == Direction::Cmd && e.code == OSDP_CMD_ID)
+        .count();
+    assert_eq!(ids, 1);
+}
+
+/// While its replies are being dropped a PD is not communicating, so it must
+/// not report itself online on the strength of them.
+#[test]
+fn a_dropped_reply_does_not_make_the_pd_online() {
+    let wire = Rc::new(RefCell::new(Wire::default()));
+    let mut pd = Pd::new(0x10);
+    pd.set_transport(ReplyDropper::new(
+        WireAdapter::<true> {
+            wire: Rc::clone(&wire),
+        },
+        StdArc::new(AtomicU32::new(1)),
+    ));
+    let mut acu = Acu::new(1);
+    acu.set_transport(WireAdapter::<false> {
+        wire: Rc::clone(&wire),
+    });
+    acu.register_pd(0, 0x10).expect("register_pd");
+    acu.send_command(0x10, OSDP_CMD_POLL, &[]).unwrap();
+    let frame = wire.borrow().a2p.clone();
+
+    pd.tick();
+    assert!(!pd.is_online());
+
+    wire.borrow_mut().a2p.extend_from_slice(&frame);
+    pd.tick();
+    assert!(pd.is_online());
 }
 
 /// An `osdp_LED` command from the ACU is decoded transparently by the PD
@@ -496,7 +596,6 @@ fn led_command_updates_reader_state() {
     let log = StdArc::new(LogInner::new(16));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
 
     // Shared reader state, owned here and by the LED handler — exactly how
     // the actor wires it so `pd_reader_state` can read a live PD's LEDs.
@@ -512,7 +611,6 @@ fn led_command_updates_reader_state() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         0x10,
     ));
     pd.set_led_handler(ReaderLedHandler::new(Arc::clone(&reader_state)));
@@ -573,7 +671,6 @@ fn buzzer_command_updates_reader_state() {
     let log = StdArc::new(LogInner::new(16));
     let ovmap = overrides::new_map();
     let evq = events::new_queue();
-    let drops: handler::DropCounter = StdArc::new(std::sync::atomic::AtomicU32::new(0));
     let reader_state = reader_state::new_shared();
 
     let mut pd = Pd::new(0x10);
@@ -585,7 +682,6 @@ fn buzzer_command_updates_reader_state() {
         StdArc::clone(&log),
         StdArc::clone(&ovmap),
         StdArc::clone(&evq),
-        StdArc::clone(&drops),
         0x10,
     ));
     pd.set_buzzer_handler(ReaderBuzzerHandler::new(Arc::clone(&reader_state)));

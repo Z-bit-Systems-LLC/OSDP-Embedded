@@ -340,8 +340,8 @@ struct InjectLocalStatusArgs {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct DropNextNRepliesArgs {
-    /// How many upcoming replies the PD should silently swallow.
-    /// Passing 0 effectively cancels any pending drop.
+    /// How many upcoming replies to lose. Each retry the ACU makes
+    /// uses up one. Passing 0 cancels any pending drop.
     n: u32,
 }
 
@@ -1225,13 +1225,14 @@ impl OsdpMcp {
         "events cleared".to_string()
     }
 
-    /// Make the PD silently swallow the next `n` replies. Each
-    /// dropped reply still logs the inbound command so the agent
-    /// can verify which got eaten. Exercises the ACU's offline-
-    /// detection path; replaces any previous pending drop count.
+    /// Lose the PD's next `n` replies before they reach the wire.
+    /// The commands are still carried out and logged, so a command
+    /// the ACU repeats gets its reply once the count has run out.
+    /// Exercises the ACU's retry and offline-detection paths;
+    /// replaces any previous pending drop count.
     #[tool(
         title = "Drop Next N Replies",
-        description = "Make the PD silently swallow the next `n` replies (tests the ACU's offline-detection path)."
+        description = "Lose the PD's next `n` replies before they reach the wire, as a bad line would (tests the ACU's retry and offline-detection paths). The log still shows the replies; get_wire_trace shows that they were not sent."
     )]
     fn drop_next_n_replies(&self, Parameters(args): Parameters<DropNextNRepliesArgs>) -> String {
         self.pd.drop_next_n_replies(args.n);

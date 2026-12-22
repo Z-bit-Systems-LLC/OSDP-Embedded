@@ -26,12 +26,13 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::crypto::{BoxedSc, CryptoFactory};
 use crate::events::{self, EventQueue};
-use crate::handler::{DefaultHandler, DropCounter, PdStats, SharedKeyRotation, SharedPdid};
+use crate::handler::{DefaultHandler, PdStats, SharedKeyRotation, SharedPdid};
 use crate::log::{EffectiveFilter, LogInner, LogPage, LogSummary, DEFAULT_CAPACITY};
 use crate::overrides::{self, OverrideMap, OverrideReply};
 use crate::reader_state::{
     self, ConnectionView, ReaderBuzzerHandler, ReaderLedHandler, ReaderStateView, SharedReaderState,
 };
+use crate::reply_drop::{DropCounter, ReplyDropper};
 use crate::serial_transport::{SerialHealth, SerialTransport};
 use crate::status::{DeviceStatus, SharedStatus};
 use crate::wire::{WirePage, WireTrace, DEFAULT_WIRE_CAPACITY};
@@ -138,6 +139,8 @@ pub struct PdStatus {
     /// Most recent command code accepted from the ACU, ms since the
     /// PD epoch (32-bit wrap is fine).
     pub last_command_at_ms: Option<u32>,
+    /// When the handler last answered a command. A reply lost to
+    /// `drop_next_n_replies` counts here, though it was never sent.
     pub last_reply_at_ms: Option<u32>,
     /// Most recent command and reply codes (for quick debugging
     /// without pulling the full log).
@@ -146,8 +149,8 @@ pub struct PdStatus {
     /// How many PD-initiated events are queued for the next POLLs
     /// (RAW / KEYPAD / LSTATR from inject_* tools).
     pub event_queue_depth: u32,
-    /// How many upcoming replies the handler will swallow silently
-    /// (set via `drop_next_n_replies`).
+    /// How many upcoming replies will be lost before they reach the
+    /// wire (set via `drop_next_n_replies`).
     pub drop_remaining: u32,
 }
 
@@ -256,9 +259,9 @@ pub struct PdHandle {
     /// LSTATR). The handler drains one per POLL when the override
     /// table misses; the inject_* tools enqueue.
     events: EventQueue,
-    /// Atomic count of upcoming replies the handler should silently
-    /// swallow. `drop_next_n_replies` writes this; the handler
-    /// decrements once per dropped reply.
+    /// Atomic count of upcoming replies to lose. `drop_next_n_replies`
+    /// writes this; the PD's transport ([`ReplyDropper`]) decrements
+    /// once per dropped reply.
     drop_remaining: DropCounter,
     /// The PD identity reported in `osdp_PDID`. Shared with the handler
     /// so `get_pdid` / `set_pdid` can read and mutate it live. Created
@@ -579,13 +582,13 @@ impl PdHandle {
         events::clear(&self.events);
     }
 
-    /// Make the handler silently drop the next `n` replies. Each
-    /// dropped reply still logs the inbound command (so the agent
-    /// can see what was eaten); the PD just doesn't transmit
-    /// anything in response. Tests the ACU's offline-detection
-    /// path. Cumulative — calling twice with n=2 each sets the
-    /// counter to 4 only if the first hasn't been consumed yet;
-    /// otherwise the new value replaces the residual.
+    /// Lose the PD's next `n` replies on their way to the wire, as a
+    /// bad line would. The PD still carries the commands out, and the
+    /// log still shows each command and the reply it was given; only
+    /// the wire trace shows that nothing was sent. An ACU that repeats
+    /// a command gets its reply once the count has run out. Tests the
+    /// ACU's retry and offline-detection paths. Replaces whatever is
+    /// left of an earlier count; 0 cancels it.
     pub fn drop_next_n_replies(&self, n: u32) {
         self.drop_remaining.store(n, Ordering::Relaxed);
     }
@@ -1208,7 +1211,7 @@ fn open_pd(
         .unwrap_or_else(|_| crate::handler::default_pdid());
 
     let mut pd = Pd::new(address);
-    pd.set_transport(transport);
+    pd.set_transport(ReplyDropper::new(transport, drop_remaining));
     pd.set_command_handler(
         DefaultHandler::with_pdid(
             pdid,
@@ -1216,7 +1219,6 @@ fn open_pd(
             log,
             overrides,
             Arc::clone(&events),
-            drop_remaining,
             address,
         )
         .with_key_rotation(key_rotation)

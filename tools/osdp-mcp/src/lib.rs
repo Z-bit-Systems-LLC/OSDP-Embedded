@@ -14,6 +14,7 @@ pub mod overrides;
 pub mod pd_actor;
 pub mod pdcap_spec;
 pub mod reader_state;
+pub mod reply_drop;
 pub mod serial_transport;
 pub mod status;
 pub mod ui;
