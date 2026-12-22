@@ -45,7 +45,9 @@ static osdp_status_t build_handshake_reply(osdp_pd_t          *pd,
 {
     osdp_frame_t reply;
     (void)memset(&reply, 0, sizeof(reply));
-    reply.address      = pd->address;
+    /* Mirror the inbound address, as every other reply does: a handshake
+     * started at 0x7F is answered at 0xFF (spec 5.9 Table 1, Note 2). */
+    reply.address      = cmd->address;
     reply.reply        = true;
     reply.sequence     = cmd->sequence;
     reply.integrity    = cmd->integrity;
@@ -227,7 +229,8 @@ static size_t handle_scrypt(osdp_pd_t *pd, const osdp_frame_t *cmd)
 
 /* ---- SCS_25 / SCS_27: operational traffic ---------------------------- */
 
-static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
+static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd,
+                                 bool *authentic)
 {
     if (!pd->osdp3.session.established) {
         size_t n = 0;
@@ -245,7 +248,10 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
         &cmd_code, pd->rx_plain, pd->rx_plain_cap, &plaintext_len);
     if (s != OSDP_OK) {
         /* Tag mismatch / decrypt failure: silent drop, let the ACU
-         * time out and recover (annex Error Recovery). */
+         * time out and recover (annex Error Recovery). Every failure counts
+         * as unauthenticated: GCM verifies as it decrypts, so nothing about a
+         * frame that failed here has been shown to come from the ACU. */
+        *authentic = false;
         return 0;
     }
 
@@ -255,10 +261,24 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
      * COMSET never switched the PD address and a FILETRANSFER never reached
      * the registered receiver. Only the SCS_28 framing below is specific to
      * this path. */
-    osdp_pd_reply_t reply;
-    const osdp_pd_dispatch_outcome_t outcome =
-        osdp_pd_internal_dispatch(pd, OSDP_PD_CH_OSDP3, cmd_code,
-                                  pd->rx_plain, plaintext_len, &reply);
+    osdp_pd_reply_t            reply;
+    osdp_pd_dispatch_outcome_t outcome;
+    static const uint8_t       bad_sequence = OSDP_NAK_UNEXPECTED_SEQUENCE;
+
+    if (osdp_pd_internal_sequence_unexpected(pd, cmd)) {
+        /* Reached only by an ACU that skips an SQN while its message counter
+         * stays in step; one that lost a command is out of step and failed
+         * the tag check above. The refusal is an ordinary reply, wrapped
+         * below, so the counter moves on both sides. */
+        reply.code        = OSDP_REPLY_NAK;
+        reply.payload     = &bad_sequence;
+        reply.payload_len = 1;
+        outcome           = OSDP_PD_DISPATCH_SEND;
+    } else {
+        outcome = osdp_pd_internal_dispatch(pd, OSDP_PD_CH_OSDP3, cmd_code,
+                                            pd->rx_plain, plaintext_len,
+                                            &reply);
+    }
     if (outcome == OSDP_PD_DISPATCH_DROP) {
         return 0;  /* unrecognised handler error — drop */
     }
@@ -301,16 +321,25 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
 /* ---- Dispatch --------------------------------------------------------- */
 
 size_t osdp_pd_internal_handle_osdp3_into_tx(osdp_pd_t          *pd,
-                                           const osdp_frame_t *cmd)
+                                           const osdp_frame_t *cmd,
+                                           bool               *authentic)
 {
     switch (cmd->scb_type) {
     case OSDP_SCS_21:
-        return handle_chlng(pd, cmd);
     case OSDP_SCS_23:
-        return handle_scrypt(pd, cmd);
+        /* Handshake frames carry no tag, so the sequence is checked before
+         * they touch any session state, as on the OSDP 2 path. */
+        if (osdp_pd_internal_sequence_unexpected(pd, cmd)) {
+            size_t n = 0;
+            (void)osdp_pd_internal_build_nak(pd, cmd,
+                                             OSDP_NAK_UNEXPECTED_SEQUENCE, &n);
+            return n;
+        }
+        return (cmd->scb_type == OSDP_SCS_21) ? handle_chlng(pd, cmd)
+                                              : handle_scrypt(pd, cmd);
     case OSDP_SCS_25:
     case OSDP_SCS_27:
-        return handle_operational(pd, cmd);
+        return handle_operational(pd, cmd, authentic);
     default: {
         /* Reply-direction OSDP 3 types (22/24/26/28) or anything else are
          * out of spec on the ACU→PD path. */

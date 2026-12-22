@@ -374,7 +374,8 @@ the small-memory options.
 OSDP-Embedded is available under GPL-3.0-or-later or a commercial license from
 Z-bit Systems, LLC. wolfSSL is available under GPLv3 or a commercial license
 from wolfSSL Inc. The two GPL options are compatible. A closed-source product
-needs a commercial license for each library.
+needs a commercial license for each library: a commercial OSDP-Embedded license
+does not cover wolfSSL, and a wolfSSL license does not cover OSDP-Embedded.
 
 ## Support
 

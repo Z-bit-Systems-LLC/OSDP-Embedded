@@ -431,6 +431,26 @@ static void test_retry_drops_an_undelivered_msg2(void)
     TEST_ASSERT_EQUAL_MEMORY(scbk, pd.osdp3.scbk, OSDP3_KEY_LEN);
 }
 
+/* A skipped SQN during delivery is a POLL the PD never saw. It is refused
+ * without using up the fragment, which the next POLL then collects. */
+static void test_sequence_gap_does_not_consume_a_msg2_fragment(void)
+{
+    uint8_t code, pay[OSDP_FRAME_MAX_LEN];
+    size_t  plen = 0;
+    start_and_abandon(1);   /* Message 2 is part way through delivery */
+    const size_t offset = pair.out_iter.offset;
+
+    g_seq = (uint8_t)((g_seq % 3u) + 1u);
+    send_cmd(OSDP_CMD_POLL, NULL, 0, &code, pay, sizeof(pay), &plen);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNEXPECTED_SEQUENCE, pay[0]);
+    TEST_ASSERT_EQUAL_size_t(offset, pair.out_iter.offset);
+
+    send_cmd(OSDP_CMD_POLL, NULL, 0, &code, pay, sizeof(pay), &plen);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PAIRR, code);
+    TEST_ASSERT_TRUE(pair.out_iter.offset > offset);
+}
+
 /* With the policy set, an already-keyed PD answers POLICY (0x03) and keeps the
  * key it has. The benchmark depends on the permissive default, so this is the
  * behaviour that has to be asked for explicitly. */
@@ -528,6 +548,7 @@ int main(void)
     RUN_TEST(test_repairing_is_allowed_by_default);
     RUN_TEST(test_retry_after_abandoning_a_received_msg2);
     RUN_TEST(test_retry_drops_an_undelivered_msg2);
+    RUN_TEST(test_sequence_gap_does_not_consume_a_msg2_fragment);
     RUN_TEST(test_deny_repair_rejects_an_already_keyed_pd);
     RUN_TEST(test_deny_repair_still_allows_the_first_pairing);
     RUN_TEST(test_untrusted_acu_is_rejected_as_auth_failure);

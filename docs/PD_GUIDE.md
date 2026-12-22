@@ -29,6 +29,7 @@ alongside this guide.
   - [File transfer](#file-transfer--osdp_pd_set_file_receiver)
   - [Secure Channel](#secure-channel--osdp_pd_set_sc_)
   - [Key rotation with `osdp_KEYSET`](#key-rotation-with-osdp_keyset)
+- [Several PDs on one line](#several-pds-on-one-line) — one UART shared by several PDs
 - [Reference tables](#reference-tables)
 - [Try it without hardware](#try-it-without-hardware)
 
@@ -47,7 +48,9 @@ you use it:
   whatever bytes are available right now, processes any complete frames,
   and returns.
 - **Reentrant.** No hidden shared state. Multiple PD instances in one
-  binary are fine, each with its own context and transport.
+  binary are fine, each with its own context and transport. They can even
+  share one serial line: see
+  [Several PDs on one line](#several-pds-on-one-line).
 - **You supply transport and crypto.** The library never touches a UART,
   socket, or AES engine directly — it calls callbacks you provide.
 
@@ -251,11 +254,13 @@ initializes the inbound stream decoder. Call it first, before any other
 PD function. Everything optional (Secure Channel, LED/buzzer observation)
 stays dormant until you opt in.
 
-The PD answers its own `address` **and** the broadcast address `0x7F`. It
-ignores frames addressed elsewhere and frames flowing the wrong direction
-(replies). `osdp_pd_t` is a plain value type — place it in static storage,
-on the stack, or inside a larger device struct; multiple independent PDs
-in one binary are fine.
+The PD answers its own `address` **and** the broadcast address `0x7F`, and
+treats the two alike (spec 5.9 Table 1), except that a reply to `0x7F` goes out
+at `0xFF`. It ignores frames addressed elsewhere and frames flowing the wrong
+direction (replies). `osdp_pd_t` is a plain value type — place it in static
+storage, on the stack, or inside a larger device struct; multiple independent
+PDs in one binary are fine, on separate lines or
+[sharing one](#several-pds-on-one-line).
 
 ---
 
@@ -302,6 +307,49 @@ UART handle, socket, or device struct.
 > inside `write` around the byte push (assert DE, send, wait for the last
 > byte to clear the shift register, deassert).
 
+### Wait for the line to go idle before replying (spec 5.7)
+
+Spec 5.7: *"The transmitting device shall guarantee an equivalent of two
+UTF-8 characters idle time before it may access the communication
+channel."* An RS-485 signal converter or multiplexer uses that gap to notice
+the ACU has stopped driving the line and to turn around. Start sooner and
+the first bytes of the reply can be lost while the converter is still
+facing the other way. The ACU then sees a reply with a bad check
+character, or no reply at all, and retransmits.
+
+The PD builds and writes its reply in the same `osdp_pd_tick` that
+completes the command. On a microcontroller that is microseconds after the
+command's last byte, well inside the required gap. Two characters at 8-N-1
+are 20 bit-times:
+
+| Baud   | Idle time |
+| ------ | --------- |
+| 9600   | 2.08 ms   |
+| 19200  | 1.04 ms   |
+| 38400  | 521 µs    |
+| 57600  | 347 µs    |
+| 115200 | 174 µs    |
+
+The library cannot provide this wait. It has no I/O and cannot sleep, and
+its only clock is the millisecond `now_ms`. So **`write` must not start
+transmitting until 20 bit-times have passed since the last byte was
+received.** The usual way is to note a timestamp from a microsecond timer
+(or the UART's own idle-line interrupt) whenever `read` returns bytes, and
+have `write` wait out whatever is left of the gap. A reply that already
+follows a long processing delay then doesn't wait at all. Use the current
+baud, which changes after an accepted `osdp_COMSET`.
+
+This is not a theoretical concern. OSDP.Net's PD was replying a median
+71 µs after each command, and a Mercury panel retransmitted about a quarter
+of the commands it sent it. With the gap waited out, plus an unrelated fix
+for a PD that discarded inbound bytes before replying, retransmissions fell
+from 27% to 3.5%.
+
+Every tool here that transmits does this. The serial adapters of
+`tools/osdp-pd-mock` and `tools/osdp-acu-mock` (`serial_win.c`,
+`serial_posix.c`) time the wait from the last read that returned bytes;
+`tools/osdp-mcp` waits the same 20 bit-times before every write.
+
 ---
 
 ## `osdp_pd_set_command_handler` — your device logic
@@ -315,10 +363,13 @@ Binds the callback the PD invokes for each accepted command. Pass
 PD validates each inbound frame (CRC/checksum, address, length, and —
 under Secure Channel — the MAC and decryption) *before* calling you, so
 the handler only ever sees clean, plaintext commands. A frame that fails
-its CRC/checksum but is addressed to this PD is answered `NAK 0x01`
+its CRC/checksum but is addressed to this PD (or `0x7F`) is answered `NAK 0x01`
 (`OSDP_NAK_BAD_CHECK`) automatically — the ACU retransmits with the same
 sequence number — while bad-check frames for other addresses are dropped
-silently:
+silently. During a Secure Channel session the NAK instead goes out
+unencrypted on sequence number 0 and the PD ends the session (spec D.6),
+so the ACU re-handshakes and then resends the command; your handler never
+saw the damaged one:
 
 ```c
 osdp_status_t handler(void *user,
@@ -441,6 +492,14 @@ previously accepted command replays the cached reply *without*
 re-invoking your handler. (SQN-only matching is insufficient because OSDP
 cycles 1→2→3→1.) So your handler is effectively "called once per
 genuinely new command" — side effects won't double-fire on a retransmit.
+
+A command that arrives out of sequence is answered `NAK 0x04`
+(`OSDP_NAK_UNEXPECTED_SEQUENCE`) and never reaches your handler. In sequence
+means SQN 0 (the ACU restarting), the last command's SQN, or the next one after
+it. The usual cause of a gap is a command the PD never received: the ACU gave up
+on it and moved on. The PD then carries on from the refused SQN, so an ACU that
+keeps counting loses one command and an ACU that restarts at SQN 0 is accepted
+at once. At start-up, and after going offline, the PD accepts any SQN.
 
 ---
 
@@ -1085,6 +1144,10 @@ separate call, so you can use your own RNG instead. Use one
 `osdp_sc_wolfcrypt_t` context per PD. The
 [wolfCrypt port guide](wolfssl-osp/README.md) covers the wolfSSL build flags.
 
+wolfSSL has its own license, GPLv3 or commercial from wolfSSL Inc., separate
+from OSDP-Embedded's. A commercial OSDP-Embedded license does not cover it: a
+closed-source product using this port needs a wolfSSL commercial license too.
+
 ### Configure keys and identity
 
 Bind the crypto, the cUID, and at least one key before the first inbound
@@ -1130,6 +1193,14 @@ bool sc_up = osdp_pd_sc_established(&pd);
 > key (clear-only or install-only) stays permissive. You don't manage any of
 > this; `osdp_pd_sc_established()` simply flips to `false` when a session is
 > torn down this way.
+>
+> A command that arrives with a bad CRC or checksum ends the session too.
+> Spec D.6 gives a PD in a session two options: ignore the damaged command,
+> or answer an unencrypted `NAK 0x01` on sequence number 0, which ends the
+> session. This PD answers, so the ACU learns at once instead of waiting
+> out a reply timeout. A damaged `osdp_CHLNG` or `osdp_SCRYPT`, with no
+> session yet, is NAK'd on its own sequence number and the handshake in
+> progress is kept.
 
 ---
 
@@ -1231,6 +1302,251 @@ else
 
 ---
 
+## Several PDs on one line
+
+One device can answer as several PDs on one RS-485 line. A door controller might
+give each of its readers its own address, or a test rig might simulate a line full
+of readers. Each `osdp_pd_t` is independent, so the library needs no special mode.
+What you write is a small bus layer that shares one UART between the PDs.
+
+### Every PD must see every byte
+
+`osdp_pd_tick` pulls its input through `transport.read` and keeps calling it until
+it returns 0. If each PD read the UART itself, whichever PD ticked first would take
+the bytes and the others would see fragments. So the bus layer reads the UART once
+per pass and hands the same bytes to every PD:
+
+```
+                     ┌──► PD 0x10 ──┐
+UART RX ──► rx[] ────┼──► PD 0x11 ──┼──► UART TX
+                     └──► PD 0x12 ──┘
+```
+
+Each PD decodes the whole stream and acts only on frames carrying its own address
+or the broadcast address 0x7F. The addressed PD replies and the others stay
+silent. A damaged frame works the same way: only the PD whose address it carries
+answers `NAK 0x01`.
+
+Writes need no arbitration. The ACU sends a command to one PD and waits for the
+reply, or for its timeout, before sending the next, so only one PD at a time has
+anything to send.
+
+### The bus layer
+
+```c
+#include <string.h>
+#include "osdp/osdp_pd.h"
+
+#define PD_COUNT 4
+
+/* Your per-PD application state. */
+typedef struct {
+    uint8_t slot;      /* fixed index: key anything you persist on this */
+    uint8_t address;   /* current address: COMSET can change it */
+} door_t;
+
+/* One PD's view of the shared line. */
+typedef struct {
+    my_uart_t     *uart;     /* shared by every PD on the line   */
+    const uint8_t *rx;       /* bytes the bus read this pass ... */
+    size_t         pending;  /* ... that this PD has not taken   */
+} pd_port_t;
+
+static int port_read(void *user, uint8_t *buf, size_t cap)
+{
+    pd_port_t   *p = user;
+    const size_t n = p->pending < cap ? p->pending : cap;
+    memcpy(buf, p->rx, n);
+    p->rx      += n;
+    p->pending -= n;
+    return (int)n;
+}
+
+static int port_write(void *user, const uint8_t *buf, size_t len)
+{
+    pd_port_t *p = user;
+    return uart_write(p->uart, buf, len);   /* DE/RE handling goes here */
+}
+
+static uint32_t port_now_ms(void *user)
+{
+    (void)user;
+    return millis();
+}
+
+static osdp_pd_t pds[PD_COUNT];
+static pd_port_t ports[PD_COUNT];
+static door_t    doors[PD_COUNT];
+
+void bus_init(my_uart_t *uart)
+{
+    for (size_t i = 0; i < PD_COUNT; i++) {
+        ports[i].uart    = uart;
+        doors[i].slot    = (uint8_t)i;
+        doors[i].address = (uint8_t)(0x10 + i);   /* unique on the line */
+
+        const osdp_pd_transport_t t = {
+            .read = port_read, .write = port_write,
+            .now_ms = port_now_ms, .user = &ports[i],
+        };
+        osdp_pd_init(&pds[i], doors[i].address);
+        osdp_pd_set_transport(&pds[i], &t);
+        osdp_pd_set_command_handler(&pds[i], handler, &doors[i]);
+        osdp_pd_set_comset_handler(&pds[i], on_comset_decide,
+                                   on_comset_applied, &doors[i]);
+        /* ...plus this PD's own PDID, PDCAP, keys and event queue */
+    }
+}
+
+void bus_run(my_uart_t *uart)
+{
+    for (;;) {
+        uint8_t      rx[256];
+        const size_t n = uart_read(uart, rx, sizeof rx);   /* 0 if idle */
+
+        for (size_t i = 0; i < PD_COUNT; i++) {
+            ports[i].rx      = rx;
+            ports[i].pending = n;
+            osdp_pd_tick(&pds[i]);   /* takes all n bytes */
+        }
+        /* yield, as for a single PD */
+    }
+}
+```
+
+`my_uart_t`, `uart_read`, `uart_write` and `millis` stand for your platform's
+UART and clock. The COMSET hooks are under
+[Settings the line shares](#settings-the-line-shares).
+
+- **Tick every PD on every pass**, including passes that read nothing. Timeouts,
+  online tracking and LED and buzzer timing all advance inside `osdp_pd_tick`.
+- **No copies and no per-PD queues.** Each PD reads the same `rx` array during its
+  own tick and has taken all of it by the time the tick returns. That holds as long
+  as `rx` is no larger than `OSDP_STREAM_BUFFER_LEN` (1440 bytes), the most one
+  tick reads; a few hundred bytes is plenty.
+- **One handler can serve every PD.** The `user` pointer bound with each PD tells
+  the handler which PD it is answering for.
+- **RS-485 echo is harmless.** If your transceiver leaves its receiver on while
+  transmitting, each reply comes back in the next read. Every PD ignores it, since
+  a reply travels the wrong direction for a PD.
+
+### Give each PD its own identity and state
+
+To the ACU these are separate devices, so nothing that identifies a PD or holds its
+state can be shared:
+
+- **Address.** Unique on the line. Two PDs on one address both answer, and their
+  replies collide.
+- **PDID.** Give each PD its own serial number, and make sure the low three bytes
+  differ. The cUID is the first 8 bytes of the PDID (spec 7.4), and those include
+  only the low three bytes of the serial number. The PD sends its cUID in every
+  Secure Channel handshake, and an ACU that derives keys from a master key
+  (spec D.4.2, deprecated but still deployed) gives two PDs with the same cUID the
+  same SCBK.
+- **Keys.** Each PD has its own SCBK, and `osdp_KEYSET` rotates one PD's key at a
+  time. Persist keys per PD under your own slot number, not the address, because
+  `osdp_COMSET` can change the address.
+- **Crypto.** `osdp_pd_set_sc_crypto` copies the vtable into the PD, so one set of
+  stateless AES and RNG functions can serve every PD. A binding that keeps state in
+  its `user` context, such as the wolfCrypt port, needs one context per PD.
+- **Buffers.** Everything you bind belongs to one PD: regions passed to
+  `osdp_pd_set_buffers`, event queue storage, and file-transfer and `osdp_MFG`
+  reassembly buffers. Never give two PDs the same storage.
+- **Memory.** Each `osdp_pd_t` is about 4.4 KB at the defaults, most of it the
+  stream buffer and the four `OSDP_PD_BUF_LEN` regions. Every PD decodes all the
+  traffic on the line, so leave `OSDP_STREAM_BUFFER_LEN` at its default (see
+  [Sizing the PD](#sizing-the-pd--osdp_pd_buf_len-and-osdp_pd_set_buffers)).
+
+### Settings the line shares
+
+**Baud rate.** One UART runs at one rate for every PD on it. If a COMSET sent to
+one PD changed the UART's rate, every other PD would move with it and the ACU would
+lose them. Pin the rate in the COMSET `decide` hook: `osdp_COM` then reports the
+rate the PD will actually use (spec 6.13), so the ACU can see the change did not
+happen. The line rate becomes a setting for the whole device, made outside OSDP.
+
+**Address.** The library switches a PD's address on COMSET, but it cannot see the
+other PDs. Refuse an address another PD already holds in the same hook:
+
+```c
+static uint32_t line_baud = 9600;   /* the UART's rate, shared by every PD */
+
+static bool address_in_use(uint8_t addr, const door_t *self)
+{
+    for (size_t i = 0; i < PD_COUNT; i++) {
+        if (&doors[i] != self && doors[i].address == addr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void on_comset_decide(void *user, uint8_t req_addr, uint32_t req_baud,
+                             uint8_t *eff_addr, uint32_t *eff_baud)
+{
+    door_t *door = user;
+    (void)req_baud;
+    if (address_in_use(req_addr, door)) {
+        *eff_addr = door->address;   /* refused: keep the current address */
+    }
+    *eff_baud = line_baud;           /* one UART, one rate */
+}
+
+static void on_comset_applied(void *user, uint8_t address, uint32_t baud)
+{
+    door_t *door = user;
+    (void)baud;                      /* still line_baud: decide pinned it */
+    door->address = address;
+    nvm_store_address(door->slot, address);
+}
+```
+
+**Broadcast address 0x7F.** Every PD accepts 0x7F and answers it, so one broadcast
+command draws one reply from each PD. The spec limits 0x7F to configurations with a
+single PD on the line (spec 5.4 and 5.9). No PD setting turns it off, so set
+addresses another way, such as a local setting or a COMSET sent to each PD's known
+address, and tell installers not to use 0x7F with this device.
+
+### Timing
+
+Every PD must start its reply within REPLY_DELAY, at most 200 ms and typically
+under 3 ms (spec 5.7). The addressed PD replies during the pass that completes its
+command, so what counts is the length of one pass: a tick per PD plus whatever your
+handlers do. Decoding everyone's traffic costs little. A handler that blocks holds
+up every PD on the line, so for slow work return `OSDP_ERR_BUSY` (see
+[Saying "not yet"](#saying-not-yet--osdp_err_busy)).
+
+### Threads
+
+Run every PD from one thread or task, in one loop as above. The library allows PDs
+on separate threads, since they share nothing, but then the bus layer needs a queue
+per PD filled by a reader thread and a lock around the UART write. One loop needs
+neither. Never tick one PD from two threads.
+
+### Rust
+
+The crate works the same way: give each `Pd` a `Transport` that reads from its own
+inbox, and fill every inbox from one UART read. See
+[Several PDs on one line](../rust/osdp/README.md#several-pds-on-one-line) in the
+crate README.
+
+### Testing your bus layer
+
+`osdp-pd-mock` runs one PD per process, and two processes cannot both read every
+byte from one serial port, so the mock cannot stand in for a multi-PD device. Test
+the bus layer in-process instead: put a simulated UART under it, build commands
+with `osdp_frame_build`, and decode what comes out with the stream decoder
+(`osdp_stream_feed` / `osdp_stream_next`). Cases worth covering:
+
+- A command to each address is answered once, by that PD.
+- A command to an address no PD holds gets no reply.
+- A command with a damaged CRC gets `NAK 0x01` from the addressed PD only.
+- A frame that arrives one byte per pass is still answered.
+- Two frames in one read are both answered.
+- A COMSET asking for another PD's address is refused, and the baud stays pinned.
+
+---
+
 ## Reference tables
 
 ### Common command codes (ACU → PD)
@@ -1268,7 +1584,7 @@ else
 | `OSDP_NAK_BAD_CHECK`           | 0x01  | Bad checksum/CRC                       |
 | `OSDP_NAK_CMD_LENGTH`          | 0x02  | Bad command length                     |
 | `OSDP_NAK_UNKNOWN_CMD`         | 0x03  | Unknown command code (the default NAK) |
-| `OSDP_NAK_UNEXPECTED_SEQUENCE` | 0x04  | Unexpected sequence number             |
+| `OSDP_NAK_UNEXPECTED_SEQUENCE` | 0x04  | Command out of sequence (sent for you) |
 | `OSDP_NAK_UNSUPPORTED_SCB`     | 0x05  | SCB unsupported (SC not configured)    |
 | `OSDP_NAK_ENCRYPTION_REQUIRED` | 0x06  | Encryption required                    |
 | `OSDP_NAK_RECORD_INVALID`      | 0x09  | Bad record (e.g. malformed KEYSET)     |

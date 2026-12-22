@@ -255,21 +255,21 @@ void osdp_acu_internal_handle_rmac_i2(osdp_acu_t          *acu,
 
 /* ---- Session termination + operational reply handling ---------------- */
 
-void osdp_acu_internal_terminate_osdp3(osdp_acu_t          *acu,
-                                     osdp_acu_pd_slot_t  *slot)
+/* Return the slot to IDLE and report which event, if any, that warrants. As
+ * in acu_sc.c, it fires nothing itself, so every callback runs with the slot
+ * already consistent. */
+static bool reset_osdp3_state(osdp_acu_pd_slot_t        *slot,
+                              osdp_acu_sc_event_kind_t  *kind)
 {
-    if (slot == NULL) return;
-
-    osdp_acu_sc_event_kind_t kind = OSDP_ACU_SC_EVENT_SESSION_LOST;
     bool fire = false;
+    *kind = OSDP_ACU_SC_EVENT_SESSION_LOST;
     switch (slot->osdp3_phase) {
     case OSDP_ACU_SC_ESTABLISHED:
-        kind = OSDP_ACU_SC_EVENT_SESSION_LOST;
         fire = true;
         break;
     case OSDP_ACU_SC_AWAITING_CCRYPT:
     case OSDP_ACU_SC_AWAITING_RMAC_I:
-        kind = OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED;
+        *kind = OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED;
         fire = true;
         break;
     case OSDP_ACU_SC_IDLE:
@@ -280,8 +280,50 @@ void osdp_acu_internal_terminate_osdp3(osdp_acu_t          *acu,
     slot->waiting  = false;
     slot->next_seq = 0U;
     reset_osdp3_handshake(slot, /*clear_session*/ true);
-    if (fire) {
+    return fire;
+}
+
+void osdp_acu_internal_terminate_osdp3(osdp_acu_t          *acu,
+                                     osdp_acu_pd_slot_t  *slot)
+{
+    if (slot == NULL) return;
+
+    osdp_acu_sc_event_kind_t kind;
+    if (reset_osdp3_state(slot, &kind)) {
         fire_sc_event(acu, slot->address, kind);
+    }
+}
+
+void osdp_acu_internal_terminate_osdp3_on_nak(osdp_acu_t          *acu,
+                                            osdp_acu_pd_slot_t  *slot,
+                                            const osdp_frame_t  *frame)
+{
+    if (slot == NULL || frame == NULL) return;
+
+    const uint8_t address  = slot->address;
+    const uint8_t cmd_code = slot->pending_code;
+
+    osdp_acu_sc_event_kind_t kind;
+    const bool fire = reset_osdp3_state(slot, &kind);
+
+    /* The PD answered, so it is still there. */
+    slot->online        = true;
+    slot->last_reply_ms = now_ms_or_zero(acu);
+
+    /* The NAK first, so the application knows which command the PD did not
+     * act on before it hears that the channel is gone. */
+    if (acu->reply_cb != NULL) {
+        const osdp_acu_reply_event_t event = {
+            .pd_address  = address,
+            .cmd_code    = cmd_code,
+            .reply_code  = frame->code,
+            .payload     = frame->payload,
+            .payload_len = frame->payload_len,
+        };
+        acu->reply_cb(acu->reply_user, &event);
+    }
+    if (fire) {
+        fire_sc_event(acu, address, kind);
     }
 }
 

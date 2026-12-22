@@ -58,7 +58,9 @@ typedef struct osdp_pd_pair_hook {
  *     }
  *
  * Capabilities:
- *   - Address filtering (accept own address + broadcast 0x7F).
+ *   - Address filtering (accept own address + broadcast 0x7F, which
+ *     behaves exactly as the PD's own address does; replies to it go
+ *     out at 0xFF).
  *   - Stream-decoder integration (auto-resync, CRC/checksum validation).
  *   - Application command handler invoked on each accepted command;
  *     reply is built and emitted via transport.write().
@@ -70,7 +72,10 @@ typedef struct osdp_pd_pair_hook {
  *     the application handler. SQN-only matching is insufficient
  *     because of OSDP's 1→2→3→1 cyclic counter; comparing wire bytes
  *     handles wraparound and the OSDP.Net-style "ACU resets state but
- *     reuses SQN" edge case correctly.
+ *     reuses SQN" edge case correctly. A command whose SQN is neither 0,
+ *     nor the last command's, nor the next one after it is answered
+ *     osdp_NAK 0x04 and never reaches the handler; the PD then carries
+ *     on from the refused SQN.
  *   - Online / offline state tracking per spec 5.7: the PD considers
  *     itself offline after OSDP_PD_OFFLINE_TIMEOUT_MS without a
  *     successfully transmitted reply. On the offline transition the
@@ -115,7 +120,16 @@ typedef struct osdp_pd_transport {
     /* Write all `len` bytes from `buf`. Implementations may block
      * briefly to enqueue into a UART driver, but should not stall the
      * caller indefinitely. Returns the number of bytes accepted; the
-     * PD treats a short write as a transmission error. */
+     * PD treats a short write as a transmission error.
+     *
+     * Spec 5.7 requires two characters of idle line — 20 bit-times at
+     * 8-N-1, 2.08 ms at 9600 baud — before a device drives the channel.
+     * The PD replies in the tick that completes a command, which on a
+     * fast MCU is microseconds after its last byte, so on RS-485 the
+     * write must first wait until that long has passed since the last
+     * byte received. The library cannot sleep and keeps only a
+     * millisecond clock, so this is the transport's job. See
+     * "osdp_pd_set_transport" in docs/PD_GUIDE.md. */
     int (*write)(void *user, const uint8_t *buf, size_t len);
 
     /* Monotonic millisecond clock. Optional; if NULL, online/offline
@@ -705,7 +719,10 @@ typedef struct osdp_pd {
      * (observed in OSDP.Net's ACUConsole on a SC MAC-validation
      * failure) can re-use the same SQN for a NEW command. We
      * therefore also cache the previous command's wire bytes and
-     * memcmp them on every incoming frame. */
+     * memcmp them on every incoming frame.
+     *
+     * `last_seq` is the reference for spotting an out-of-sequence
+     * command, and means nothing until `have_last` is set. */
     uint8_t                    last_reply[OSDP_PD_BUF_LEN];
     size_t                     last_reply_len;
     uint8_t                    last_cmd  [OSDP_PD_BUF_LEN];

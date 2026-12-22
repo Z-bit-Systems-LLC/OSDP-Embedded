@@ -464,8 +464,12 @@ have to synthesize. Both the plaintext (`pd/src/pd.c`) and Secure Channel
   assigns the requested (0x00..0x7E) working address. Address / reply rules
   (spec 5.9 Note 2): the PD accepts frames sent to **either** its configured
   address **or** 0x7F, and a reply to a 0x7F-addressed command goes out at
-  0x7F | reply-flag = **0xFF** (not the PD's own address). `build_reply` in
-  `pd/src/pd.c` implements this by mirroring the inbound `cmd->address`.
+  0x7F | reply-flag = **0xFF** (not the PD's own address). Every reply
+  builder implements this by mirroring the inbound `cmd->address`, the Secure
+  Channel handshake replies included. Table 1 says 0x7F works "just as if it
+  matched" the PD's own address, so nothing else may tell the two apart:
+  `pd/src/pd.c::addressed_to_pd` is the one address test, and both addresses
+  share one sequence.
 - **`osdp_FILETRANSFER`** — handled entirely by the core: it never reaches
   `cmd_cb`. The library decodes each fragment, enforces the offset invariants,
   tracks the running position, and builds every mandated `osdp_FTSTAT` reply.
@@ -727,6 +731,23 @@ that aren't explicit in the spec:
   of a retransmit. Byte-identical bytes = retransmit (per spec 5.9);
   same SQN with different bytes = a new command and must process
   fresh. Implemented in `pd/src/pd.c::is_retransmit`.
+- **An out-of-sequence command is refused `osdp_NAK 0x04`, on every
+  channel.** In sequence means SQN 0, the last SQN (see the previous rule),
+  or the next one in the 1→2→3→1 cycle; with no reference (start-up, the
+  offline transition, an address change) anything is accepted. The rule is
+  `pd/src/pd.c::osdp_pd_internal_sequence_unexpected`; each path calls it
+  itself because its place differs. In the clear it follows the NAK 0x06
+  policy. For SCS_11/13 it precedes the handshake handlers. For SCS_15/17 it
+  follows MAC verification, and the NAK goes out inside the session.
+  - **The MAC chain does not make this redundant.** A command's MAC chains
+    from the PD's last *reply*, so when an ACU gives up on a command the PD
+    never received, its next one still verifies.
+  - **The refused SQN becomes the new reference.** Holding the old one would
+    let an ACU that keeps counting land back on the last accepted SQN, where
+    an identical POLL would be answered from the cache with a stale reply.
+  - **A frame that fails its MAC or its check characters never moves the
+    reference**, or one bad frame would get the next good command refused.
+    `osdp_BUSY` does move it: it clears the retransmit cache only.
 - **KEYSET rotates the SCBK in place; the current SC session keeps
   running.** When a well-formed `osdp_KEYSET` (key_type=SCBK,
   key_length=16) is accepted by the application handler, the PD-side
@@ -778,19 +799,70 @@ that aren't explicit in the spec:
   / §5). To make this possible `osdp_frame_decode` surfaces the frame
   identity (address / reply / sequence / integrity) *before* the integrity
   check; on `OSDP_ERR_BAD_CRC` / `_BAD_CHECKSUM` those fields are valid while
-  the rest of `*out` is not. Bad-check frames for another address,
-  broadcast/config traffic, and non-integrity decode errors stay silent.
-  Implemented in `pd/src/pd.c::osdp_pd_tick`.
+  the rest of `*out` is not. Bad-check frames for another address and
+  non-integrity decode errors stay silent; one sent to 0x7F is NAK'd like one
+  sent to the PD's own address.
+  **During an established session the NAK goes out on SQN 0 and the PD
+  drops the session** (spec D.6 offers that or silence; silence costs the
+  ACU a reply timeout to learn the same thing), so the ACU re-handshakes
+  before resending. Mid-handshake, with no session yet, it stays on the
+  command's SQN and the handshake survives — a corrupted CHLNG/SCRYPT is
+  just resent. Implemented in `pd/src/pd.c::reject_bad_check`, called from
+  `osdp_pd_tick`.
+- **The ACU resends after `osdp_NAK 0x01` or `osdp_BUSY` on the same
+  SQN**, exactly as after a timeout (spec 7.1 / 5.8 for the NAK, 5.4 for
+  BUSY): the PD never processed the command, so it is still the one
+  outstanding. Every other reply, including other NAKs, advances the SQN.
+  `acu/src/acu.c::osdp_acu_internal_deliver_reply`.
+- **The ACU side of `osdp_BUSY`** (`acu/src/acu.c::process_reply`, ahead
+  of every other check). BUSY always arrives on SQN 0, so it is matched
+  to the outstanding command by being BUSY, not by its SQN — matching on
+  SQN dropped every BUSY to a command on SQN 1..3, and the app saw a
+  reply timeout. It is exempt from both session-ending rules it would
+  otherwise trip (5.9 SQN zero, "except during osdp_BUSY"; D.1.4
+  plaintext), and it changes no SC phase and no MAC chain state. So a
+  resend on the kept SQN wraps to the identical bytes: the command "in
+  its original form" that 7.19 asks for. It reaches `reply_cb` as
+  `OSDP_REPLY_BUSY`; resending is the application's call, since the ACU
+  does not auto-retry anything. A BUSY with nothing outstanding is
+  dropped.
 - **ACU session-loss conditions** (any one terminates the SC session,
   fires `OSDP_ACU_SC_EVENT_SESSION_LOST` or `_HANDSHAKE_FAILED`, and
   resets the slot to IDLE; the application can re-handshake at will):
   - MAC verification fails on an inbound SCS_16/18 (D.1.4).
   - A non-BUSY plaintext reply arrives during ESTABLISHED (D.1.4).
-  - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal).
+  - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal) —
+    any reply but `osdp_BUSY`, whose SQN is always 0.
   - The PD goes silent for `OSDP_ACU_OFFLINE_TIMEOUT_MS` (5.7).
   - During the handshake itself: bad Client Cryptogram in CCRYPT, or
-    `sec_blk_data[0] == 0xFF` in RMAC_I, or the offline timeout fires
-    while still in `AWAITING_*`.
+    `sec_blk_data[0] == 0xFF` in RMAC_I, or a plaintext `osdp_NAK` to
+    `osdp_CHLNG` / `osdp_SCRYPT` (a PD with SC disabled, or a corrupted
+    handshake command), or the offline timeout fires while still in
+    `AWAITING_*`.
+
+  **A NAK that ends the session reaches `reply_cb` first**, carrying the
+  command it answers, then the SC event fires — so the application sees
+  *why* (`0x01` damaged in transit, `0x06` the PD wants a fresh session)
+  without a new member on the public `osdp_acu_sc_event_t`. Other
+  session-ending replies drop the in-flight command with neither
+  `reply_cb` nor `timeout_cb`. Callbacks may re-enter: osdp-acu-mock calls
+  `osdp_acu_start_sc_handshake` from its SESSION_LOST handler, so all slot
+  state is settled before either callback runs and nothing touches the
+  slot after (`acu/src/acu_sc.c::osdp_acu_internal_terminate_sc_on_nak`).
+
+## Line turnaround (spec 5.7) is the transport's job
+
+Spec 5.7 requires two characters of idle line (20 bit-times at 8-N-1,
+2.08 ms at 9600) before a device drives the channel. The PD replies in the
+tick that completes a command, often microseconds later, so the wait has to
+happen somewhere — and it is **in the transport `write()`, not the
+library**. The core cannot sleep and keeps only a millisecond clock, too
+coarse to time 174 µs at 115200. Deferring the reply to a later tick was
+considered and not taken. The obligation is documented on both transport
+structs and in `docs/PD_GUIDE.md`. Every transmitting tool implements it:
+`tools/osdp-pd-mock` and `tools/osdp-acu-mock` time it from the last read
+that returned bytes (`serial_*.c`), and `tools/osdp-mcp` sleeps it before
+every write. A new transport should do the same.
 
 ## OSDP 3 secure channel conventions
 
@@ -821,6 +893,23 @@ that differ from OSDP 2:
   and feeds the per-message nonce (`cUID || counter(LE) || 0x80 00 00 00`
   encrypted with S-NONCE, first 12 bytes). No OSDP 3 traffic is valid until
   `session.established`.
+- **The sequence, damaged-command, BUSY and 0x7F rules above apply here
+  unchanged**, on this path's own code (`pd_osdp3.c`, `acu_osdp3.c`):
+  - The sequence check follows GCM verification, and NAK 0x04 goes out as
+    SCS_28. Only an ACU that skips an SQN *while its counter stays in step*
+    reaches it. One that moves on from a lost command fails the tag check
+    instead. SCS_21/23 are checked before their handlers.
+  - *Any* unwrap failure counts as unauthenticated, not just a tag mismatch,
+    since GCM verifies as it decrypts.
+  - A damaged command ends the session (NAK 0x01 on SQN 0). Keeping it would
+    strand an ACU that re-encrypts its resend, because its counter has moved.
+  - `osdp_PAIR`, and a POLL collecting Message 2, are checked before the
+    pairing hook, so a gap never consumes a fragment.
+  - After `osdp_BUSY` the resend is **not** byte-identical, unlike OSDP 2: the
+    PD verified the command before declining it, so both counters moved.
+- **A slot runs one channel version at a time.** Starting a handshake on
+  either idles the other's phase, which is what lets
+  `acu.c::end_secure_channel` attribute a NAK to the right one.
 - **RMAC_I (SCS_24) carries no payload** — success/fail is the SCB status
   byte (0x02 ok / 0xFF fail). CCRYPT (SCS_22) is 56 bytes
   (`cUID[8] || RND.B[16] || ClientCryptogram[32]`); the cryptograms are

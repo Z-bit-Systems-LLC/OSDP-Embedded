@@ -51,6 +51,7 @@ typedef struct wire {
     size_t   p2a_len;
     size_t   p2a_off;
     uint32_t now_ms;
+    bool     pd_busy;   /* the PD's application declines the next command */
 } wire_t;
 
 static int read_from(uint8_t *src, size_t *len, size_t *off,
@@ -115,7 +116,12 @@ static osdp_status_t pd_app_handler(void *user, uint8_t cmd_code,
                                     const uint8_t *payload, size_t payload_len,
                                     osdp_pd_reply_t *reply)
 {
-    (void)user; (void)payload; (void)payload_len;
+    (void)payload; (void)payload_len;
+    wire_t *w = (wire_t *)user;
+    if (w->pd_busy) {
+        w->pd_busy = false;
+        return OSDP_ERR_BUSY;
+    }
     switch (cmd_code) {
     case OSDP_CMD_POLL:
         reply->code = OSDP_REPLY_ACK; reply->payload = NULL;
@@ -205,7 +211,7 @@ static void rig_init(rig_t *r)
 
     osdp_pd_init(&r->pd, PD_ADDRESS);
     osdp_pd_set_transport(&r->pd, &pd_t);
-    osdp_pd_set_command_handler(&r->pd, pd_app_handler, NULL);
+    osdp_pd_set_command_handler(&r->pd, pd_app_handler, &r->wire);
     osdp_pd_set_osdp3_crypto(&r->pd, osdp3_test_crypto());
     osdp_pd_set_osdp3_scbk  (&r->pd, kSCBK);
     osdp_pd_set_osdp3_cuid  (&r->pd, kCUID);
@@ -377,6 +383,85 @@ static void test_offline_during_established_session_lost(void)
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
 }
 
+static void send_id(rig_t *r)
+{
+    static const uint8_t reply_type = 0x00;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r->acu, PD_ADDRESS, OSDP_CMD_ID,
+                              &reply_type, 1));
+}
+
+/* A damaged command ends the session on both sides. The application hears the
+ * NAK, with the command it answers, and can resend after a new handshake. */
+static void test_damaged_command_is_resent_after_a_new_handshake(void)
+{
+    rig_t r;
+    rig_init(&r);
+    run_handshake(&r);
+    r.sc_event.call_count = 0;
+
+    send_id(&r);
+    r.wire.a2p[r.wire.a2p_len - 1] ^= 0xFFU;
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL(1U, r.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_ID, r.reply.last.cmd_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, r.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, r.reply.last_payload[0]);
+    TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
+    TEST_ASSERT_FALSE(osdp_pd_osdp3_established(&r.pd));
+
+    r.reply.call_count = r.sc_event.call_count = 0;
+    run_handshake(&r);
+    send_id(&r);
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r.reply.last.reply_code);
+}
+
+/* osdp_BUSY arrives in the clear on SQN 0. It ends nothing, and the resend
+ * completes in the same session. */
+static void test_busy_keeps_the_session_and_the_resend_completes(void)
+{
+    rig_t r;
+    rig_init(&r);
+    run_handshake(&r);
+    r.sc_event.call_count = 0;
+
+    r.wire.pd_busy = true;
+    send_id(&r);
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_BUSY, r.reply.last.reply_code);
+    TEST_ASSERT_EQUAL(0U, r.sc_event.call_count);
+
+    send_id(&r);
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r.reply.last.reply_code);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL_UINT32(r.pd.osdp3.session.counter,
+                             r.acu_slots[0].osdp3_session.counter);
+}
+
+/* A PD without OSDP 3 refuses the CHLNG. The ACU reports the failure at once,
+ * and a stale OSDP 2 phase does not take the blame. */
+static void test_nak_to_chlng_fails_the_handshake(void)
+{
+    rig_t r;
+    rig_init(&r);
+    r.pd.osdp3.scbk_set        = false;
+    r.acu_slots[0].sc_phase    = OSDP_ACU_SC_AWAITING_CCRYPT;
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_osdp3_handshake(&r.acu, PD_ADDRESS));
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, r.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNSUPPORTED_SCB, r.reply.last_payload[0]);
+    TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_HANDSHAKE_FAILED,
+                      r.sc_event.last.kind);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_IDLE, r.acu_slots[0].osdp3_phase);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_IDLE, r.acu_slots[0].sc_phase);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -386,5 +471,8 @@ int main(void)
     RUN_TEST(test_mixed_sequence_advances_counter);
     RUN_TEST(test_corrupted_tag_in_flight_terminates_acu_session);
     RUN_TEST(test_offline_during_established_session_lost);
+    RUN_TEST(test_damaged_command_is_resent_after_a_new_handshake);
+    RUN_TEST(test_busy_keeps_the_session_and_the_resend_completes);
+    RUN_TEST(test_nak_to_chlng_fails_the_handshake);
     return UNITY_END();
 }

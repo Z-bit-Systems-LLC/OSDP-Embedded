@@ -230,12 +230,13 @@ static void test_chlng_wrong_selector_naks(void)
 }
 
 /* Drive a full handshake, leaving the PD established and returning the
- * mirror ACU session (keys + cUID + counter 0). */
+ * mirror ACU session (keys + cUID + counter 0). It runs on SQN 2 and 3, so the
+ * first command after it is in sequence on SQN 1. */
 static void perform_osdp3_handshake(osdp_pd_t *pd, mock_transport_t *m,
                                   osdp3_session_t *acu_out)
 {
     inject_osdp3_handshake(m, OSDP_SCS_21, OSDP3_SELECTOR,
-                         OSDP_CMD_CHLNG, kRndA, sizeof(kRndA), 1);
+                         OSDP_CMD_CHLNG, kRndA, sizeof(kRndA), 2);
     osdp_pd_tick(pd);
     osdp_frame_t ccrypt;
     decode_first_outgoing(m, &ccrypt);
@@ -256,7 +257,7 @@ static void perform_osdp3_handshake(osdp_pd_t *pd, mock_transport_t *m,
     m->outgoing_len = 0;
     inject_osdp3_handshake(m, OSDP_SCS_23, OSDP3_SELECTOR,
                          OSDP_CMD_SCRYPT, server_crypto,
-                         sizeof(server_crypto), 2);
+                         sizeof(server_crypto), 3);
     osdp_pd_tick(pd);
     osdp_frame_t rmac_i;
     decode_first_outgoing(m, &rmac_i);
@@ -502,6 +503,170 @@ static void test_operational_tampered_tag_drops_silently(void)
     m.outgoing_len = 0;
     osdp_pd_tick(&pd);
     TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
+}
+
+/* ---- Sequence and damaged commands under OSDP 3 (spec 5.9, D.6) --------*/
+
+/* Unwrap the PD's reply with the ACU mirror; returns the payload length. */
+static size_t open_reply(osdp3_session_t *acu, const osdp_frame_t *reply,
+                         uint8_t *code, uint8_t plain[32])
+{
+    size_t plen = 0;
+    TEST_ASSERT_EQUAL_HEX8(OSDP_SCS_28, reply->scb_type);
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp3_unwrap_frame(osdp3_test_crypto(), acu, reply, code,
+                              plain, 32, &plen));
+    return plen;
+}
+
+static void test_out_of_sequence_command_is_naked_inside_the_session(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, osdp3_app_handler, NULL);
+    osdp3_session_t acu;
+    perform_osdp3_handshake(&pd, &m, &acu);
+
+    osdp_frame_t reply;
+    uint8_t code = 0, plain[32];
+    acu_send(&m, &pd, &acu, OSDP_SCS_27, OSDP_CMD_POLL, NULL, 0, 1, &reply);
+    (void)open_reply(&acu, &reply, &code, plain);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
+
+    /* 1 -> 3 skips one: refused, encrypted, and the session carries on. */
+    acu_send(&m, &pd, &acu, OSDP_SCS_27, OSDP_CMD_POLL, NULL, 0, 3, &reply);
+    TEST_ASSERT_EQUAL_size_t(1, open_reply(&acu, &reply, &code, plain));
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNEXPECTED_SEQUENCE, plain[0]);
+
+    acu_send(&m, &pd, &acu, OSDP_SCS_27, OSDP_CMD_POLL, NULL, 0, 1, &reply);
+    (void)open_reply(&acu, &reply, &code, plain);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
+    TEST_ASSERT_EQUAL_UINT32(pd.osdp3.session.counter, acu.counter);
+}
+
+static void test_out_of_sequence_handshake_is_refused(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, osdp3_app_handler, NULL);
+    osdp3_session_t acu;
+    perform_osdp3_handshake(&pd, &m, &acu);   /* ends on SQN 3 */
+
+    inject_osdp3_handshake(&m, OSDP_SCS_21, OSDP3_SELECTOR,
+                         OSDP_CMD_CHLNG, kRndA, sizeof(kRndA), 2);
+    osdp_pd_tick(&pd);
+
+    osdp_frame_t reply;
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_FALSE(reply.has_scb);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNEXPECTED_SEQUENCE, reply.payload[0]);
+    TEST_ASSERT_TRUE(osdp_pd_osdp3_established(&pd));
+}
+
+/* A frame that fails its tag proves nothing about who sent it, so it must not
+ * become the reference that makes the ACU's next command look like a gap. */
+static void test_unverified_frame_does_not_move_the_sequence(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, osdp3_app_handler, NULL);
+    osdp3_session_t acu;
+    perform_osdp3_handshake(&pd, &m, &acu);   /* ends on SQN 3 */
+
+    osdp3_session_t forger = acu;
+    forger.keys.s_enc[0] ^= 0x01u;
+    osdp_frame_t tmpl = {0};
+    tmpl.address    = PD_ADDR;
+    tmpl.sequence   = 2;
+    tmpl.integrity  = OSDP_INTEGRITY_CRC;
+    tmpl.has_scb    = true;
+    tmpl.scb_length = OSDP_SCB_MIN_LEN;
+    tmpl.scb_type   = OSDP_SCS_27;
+    tmpl.code       = OSDP_CMD_POLL;
+    mock_reset_incoming(&m);
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp3_wrap_frame(osdp3_test_crypto(), &forger, &tmpl, m.incoming,
+                            sizeof(m.incoming), &m.incoming_len));
+    osdp_pd_tick(&pd);
+    TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
+
+    osdp_frame_t reply;
+    uint8_t code = 0, plain[32];
+    acu_send(&m, &pd, &acu, OSDP_SCS_27, OSDP_CMD_POLL, NULL, 0, 1, &reply);
+    (void)open_reply(&acu, &reply, &code, plain);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
+}
+
+static void test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, osdp3_app_handler, NULL);
+    osdp3_session_t acu;
+    perform_osdp3_handshake(&pd, &m, &acu);
+
+    osdp_frame_t tmpl = {0};
+    tmpl.address    = PD_ADDR;
+    tmpl.sequence   = 1;
+    tmpl.integrity  = OSDP_INTEGRITY_CRC;
+    tmpl.has_scb    = true;
+    tmpl.scb_length = OSDP_SCB_MIN_LEN;
+    tmpl.scb_type   = OSDP_SCS_27;
+    tmpl.code       = OSDP_CMD_POLL;
+    mock_reset_incoming(&m);
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp3_wrap_frame(osdp3_test_crypto(), &acu, &tmpl, m.incoming,
+                            sizeof(m.incoming), &m.incoming_len));
+    m.incoming[m.incoming_len - 1] ^= 0xFFu;
+    osdp_pd_tick(&pd);
+
+    osdp_frame_t reply;
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_FALSE(reply.has_scb);
+    TEST_ASSERT_EQUAL_UINT8(0, reply.sequence);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, reply.payload[0]);
+    TEST_ASSERT_FALSE(osdp_pd_osdp3_established(&pd));
+
+    /* The ACU recovers by re-handshaking. */
+    m.outgoing_len = 0;
+    perform_osdp3_handshake(&pd, &m, &acu);
+}
+
+/* Spec 5.9 Table 1: 0x7F works as if it matched the PD's own address, and the
+ * reply to it goes to 0xFF — handshake replies included. */
+static void test_handshake_at_the_config_address(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+
+    inject_osdp3_handshake(&m, OSDP_SCS_21, OSDP3_SELECTOR,
+                         OSDP_CMD_CHLNG, kRndA, sizeof(kRndA), 0);
+    /* Readdress the built frame: ADDR follows SOM, and the CRC covers it. */
+    uint8_t *frame = &m.incoming[OSDP_FRAME_MARK_LEN];
+    const size_t crc_off = m.incoming_len - OSDP_FRAME_MARK_LEN - 2u;
+    frame[1] = OSDP_CONFIG_ADDR;
+    const uint16_t crc = osdp_crc16(frame, crc_off);
+    frame[crc_off]      = (uint8_t)(crc & 0xFFu);
+    frame[crc_off + 1u] = (uint8_t)((crc >> 8) & 0xFFu);
+    osdp_pd_tick(&pd);
+
+    osdp_frame_t reply;
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_CCRYPT, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CONFIG_ADDR, reply.address);
 }
 
 /* ---- KEYSET rotation under OSDP 3 -----------------------------------------*/
@@ -872,6 +1037,11 @@ int main(void)
     RUN_TEST(test_operational_encrypted_id_round_trip);
     RUN_TEST(test_operational_unknown_cmd_yields_encrypted_nak);
     RUN_TEST(test_operational_tampered_tag_drops_silently);
+    RUN_TEST(test_out_of_sequence_command_is_naked_inside_the_session);
+    RUN_TEST(test_out_of_sequence_handshake_is_refused);
+    RUN_TEST(test_unverified_frame_does_not_move_the_sequence);
+    RUN_TEST(test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session);
+    RUN_TEST(test_handshake_at_the_config_address);
     RUN_TEST(test_keyset_osdp3_rotates_scbk_without_restart);
     RUN_TEST(test_keyset_osdp3_wrong_length_naks);
     RUN_TEST(test_cleartext_sqn0_resets_osdp3_session_but_enforces_allowlist);

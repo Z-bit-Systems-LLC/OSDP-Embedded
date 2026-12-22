@@ -531,6 +531,59 @@ static void test_send_command_after_session_loss_is_plaintext(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_POLL, frame.code);
 }
 
+/* Let the outstanding command time out, resend it, and expect it to complete
+ * inside the same session. */
+static void resend_id_after_timeout(rig_t *r)
+{
+    const uint8_t reply_type = 0x00;
+
+    r->wire.now_ms += OSDP_ACU_REPLY_TIMEOUT_MS + 1U;
+    osdp_acu_tick(&r->acu);
+    TEST_ASSERT_EQUAL(1U, r->timeout.call_count);
+    TEST_ASSERT_EQUAL(0U, r->reply.call_count);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r->acu, PD_ADDRESS, OSDP_CMD_ID,
+                              &reply_type, 1));
+    cycle(r, 2);
+    TEST_ASSERT_EQUAL(1U, r->reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r->reply.last.reply_code);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc_established(&r->acu, PD_ADDRESS));
+    TEST_ASSERT_TRUE(osdp_pd_sc_established(&r->pd));
+    TEST_ASSERT_EQUAL(0U, r->sc_event.call_count);
+}
+
+static void test_command_lost_on_the_wire_is_recovered_by_a_resend(void)
+{
+    rig_t r;
+    rig_init(&r);
+    run_handshake(&r);
+    r.sc_event.call_count = 0;
+
+    const uint8_t reply_type = 0x00;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r.acu, PD_ADDRESS, OSDP_CMD_ID,
+                              &reply_type, 1));
+    r.wire.a2p_off = r.wire.a2p_len;   /* the PD never sees it */
+    resend_id_after_timeout(&r);
+}
+
+static void test_reply_lost_on_the_wire_is_recovered_by_a_resend(void)
+{
+    rig_t r;
+    rig_init(&r);
+    run_handshake(&r);
+    r.sc_event.call_count = 0;
+
+    const uint8_t reply_type = 0x00;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r.acu, PD_ADDRESS, OSDP_CMD_ID,
+                              &reply_type, 1));
+    osdp_pd_tick(&r.pd);
+    r.wire.p2a_off = r.wire.p2a_len;   /* the ACU never sees the answer */
+    resend_id_after_timeout(&r);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -541,5 +594,7 @@ int main(void)
     RUN_TEST(test_corrupted_mac_in_flight_terminates_acu_session);
     RUN_TEST(test_offline_during_established_session_lost);
     RUN_TEST(test_send_command_after_session_loss_is_plaintext);
+    RUN_TEST(test_command_lost_on_the_wire_is_recovered_by_a_resend);
+    RUN_TEST(test_reply_lost_on_the_wire_is_recovered_by_a_resend);
     return UNITY_END();
 }

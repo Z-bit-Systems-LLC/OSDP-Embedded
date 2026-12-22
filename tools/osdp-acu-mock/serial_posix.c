@@ -24,7 +24,19 @@
 
 struct serial_ctx {
     int fd;
+
+    /* Spec 5.7 idle-line guard: the line rate, and the CLOCK_MONOTONIC time
+     * in nanoseconds of the last read that returned bytes (0 until one has). */
+    unsigned int baud;
+    uint64_t     last_rx_ns;
 };
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000U + (uint64_t)ts.tv_nsec;
+}
 
 static int posix_read(void *user, uint8_t *buf, size_t cap)
 {
@@ -32,13 +44,44 @@ static int posix_read(void *user, uint8_t *buf, size_t cap)
     if (ctx == NULL || ctx->fd < 0) return 0;
     ssize_t n = read(ctx->fd, buf, cap);
     if (n < 0) return 0;
+    if (n > 0) {
+        ctx->last_rx_ns = monotonic_ns();
+    }
     return (int)n;
+}
+
+/* Spec 5.7 two-character idle time before driving the line; see
+ * wait_for_idle_line in tools/osdp-pd-mock/serial_posix.c. The ACU usually
+ * sends long after the last reply, so this rarely waits — except for a
+ * command sent from inside a reply or SC-event callback, such as a
+ * re-handshake right after SESSION_LOST. */
+#define SERIAL_IDLE_BITS 20U   /* 2 characters x 10 bits (8-N-1) */
+
+static void wait_for_idle_line(const serial_ctx_t *ctx)
+{
+    if (ctx->last_rx_ns == 0U || ctx->baud == 0U) {
+        return;
+    }
+    const uint64_t deadline = ctx->last_rx_ns +
+        (uint64_t)SERIAL_IDLE_BITS * 1000000000U / ctx->baud;
+    for (;;) {
+        const uint64_t now = monotonic_ns();
+        if (now >= deadline) {
+            return;
+        }
+        const uint64_t left = deadline - now;
+        struct timespec ts;
+        ts.tv_sec  = (time_t)(left / 1000000000U);
+        ts.tv_nsec = (long)(left % 1000000000U);
+        (void)nanosleep(&ts, NULL);
+    }
 }
 
 static int posix_write(void *user, const uint8_t *buf, size_t len)
 {
     serial_ctx_t *ctx = (serial_ctx_t *)user;
     if (ctx == NULL || ctx->fd < 0) return 0;
+    wait_for_idle_line(ctx);
     size_t total = 0;
     while (total < len) {
         ssize_t n = write(ctx->fd, buf + total, len - total);
@@ -137,7 +180,8 @@ serial_ctx_t *serial_open(const char *port_name,
         close(fd);
         return NULL;
     }
-    ctx->fd = fd;
+    ctx->fd   = fd;
+    ctx->baud = baud;
 
     transport->read   = posix_read;
     transport->write  = posix_write;

@@ -15,6 +15,11 @@
  * AES decryption (on unless NO_AES_DECRYPT). A missing feature is a compile
  * error, not a runtime surprise.
  *
+ * Licensing: wolfSSL is GPLv3 or commercial (wolfSSL Inc.), separately from
+ * this library. A commercial OSDP-Embedded license does not extend to it — a
+ * closed-source product linking this port needs a wolfSSL commercial license
+ * as well.
+ *
  * Two independent setters, matching the ports/ rule that no port installs an
  * RNG as a side effect:
  *

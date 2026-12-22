@@ -439,6 +439,54 @@ static void check_interchar_timeout(osdp_pd_t *pd)
     }
 }
 
+/* Answer a command addressed to this PD that failed its check characters with
+ * osdp_NAK 0x01 (spec Table 47), sent PLAINTEXT whatever the channel state:
+ * NAK 0x01 is one of the three replies the spec permits outside the SCS
+ * format. `cmd` carries only the frame identity osdp_frame_decode surfaces on
+ * an integrity failure (address, reply, sequence, integrity), which is all
+ * build_reply reads.
+ *
+ * Outside a Secure Channel session the NAK carries the command's SQN, so the
+ * ACU resends the command on that same SQN (spec 7.1, 5.8).
+ *
+ * During an established session spec D.6 allows a PD exactly two responses to
+ * a link-level error: ignore the command and wait for the ACU to retransmit,
+ * or answer with an unencrypted NAK 0x01 on SQN ZERO, which terminates the
+ * session. Answering on the command's own SQN while keeping the session — what
+ * this PD used to do — is neither, and an ACU that follows D.6 cannot tell
+ * whether the command was carried out. This PD takes the second option, so the
+ * ACU learns at once instead of after a reply timeout, and drops its own
+ * session to match. The ACU then re-handshakes and resends the command, which
+ * the PD never acted on. SQN zero resets the sequence as well (spec 5.9
+ * Table 2), so the retransmit cache goes with the session.
+ *
+ * OSDP 3 needs the same answer for a further reason. Its peers share one
+ * message counter that the ACU has already advanced for this command, so an
+ * ACU that re-encrypts a resend rather than repeating the frame can never be
+ * understood again in this session. Ending it is what lets both recover. */
+static void reject_bad_check(osdp_pd_t *pd, const osdp_frame_t *cmd)
+{
+    osdp_frame_t answered = *cmd;
+    if (pd->sc.session.established) {
+        osdp_sc_session_init(&pd->sc.session);
+        pd->sc.got_chlng   = false;
+        pd->have_last      = false;
+        answered.sequence  = 0;
+    }
+    if (pd->osdp3.session.established) {
+        osdp3_session_init(&pd->osdp3.session);
+        pd->osdp3.got_chlng = false;
+        pd->have_last       = false;
+        answered.sequence   = 0;
+    }
+
+    size_t nak_len = 0;
+    if (build_nak(pd, &answered, OSDP_NAK_BAD_CHECK, &nak_len) == OSDP_OK &&
+        nak_len > 0) {
+        send_bytes(pd, pd->tx, nak_len);
+    }
+}
+
 /* Clear-text (unsecured) commands a full-security PD still answers before a
  * Secure Channel session is established: the discovery and comms-config
  * commands the ACU legitimately needs to find the PD and bring SC up
@@ -453,10 +501,33 @@ static bool clear_command_allowed_pre_sc(uint8_t code)
            code == OSDP_CMD_COMSET;
 }
 
+/* Whether a frame's destination address is one this PD answers. Spec 5.9
+ * Table 1 (ADDR, Note 2): each PD accepts and responds to 0x7F "just as if it
+ * matched its communication address", so there is one test for both and nothing
+ * downstream may treat them differently, bar mirroring the address into the
+ * reply. */
+static bool addressed_to_pd(const osdp_pd_t *pd, uint8_t address)
+{
+    return address == pd->address || address == OSDP_CONFIG_ADDR;
+}
+
+bool osdp_pd_internal_sequence_unexpected(const osdp_pd_t    *pd,
+                                          const osdp_frame_t *cmd)
+{
+    if (cmd->sequence == 0 || !pd->have_last) {
+        return false;
+    }
+    const uint8_t next =
+        (pd->last_seq >= 3U) ? 1U : (uint8_t)(pd->last_seq + 1U);
+    return cmd->sequence != next && cmd->sequence != pd->last_seq;
+}
+
 /* Compute the reply for a fresh command into the bound TX buffer and return
  * the byte count (or 0 if the command should produce no reply at all
- * — e.g. an internal handler error). */
-static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
+ * — e.g. an internal handler error). *authentic is cleared for a Secure
+ * Channel frame whose MAC did not verify; see process_frame. */
+static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd,
+                                     bool *authentic)
 {
     /* OSDP 3 asymmetric pairing (opt-in). A cleartext osdp_PAIR — or a POLL
      * while a multi-fragment Message 2 is mid-delivery — is handled by the
@@ -471,6 +542,13 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
     if (pd->pair != NULL) {
         const osdp_pd_pair_hook_t *h = (const osdp_pd_pair_hook_t *)pd->pair;
         if (h->wants(pd, cmd)) {
+            /* A gap here is a lost pairing fragment, or a lost POLL that
+             * would have collected one. Refuse it before the driver moves. */
+            if (osdp_pd_internal_sequence_unexpected(pd, cmd)) {
+                size_t n = 0;
+                (void)build_nak(pd, cmd, OSDP_NAK_UNEXPECTED_SEQUENCE, &n);
+                return n;
+            }
             return h->handle(pd, cmd);
         }
     }
@@ -483,7 +561,8 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
     if (cmd->has_scb) {
         if (cmd->scb_type >= OSDP_SCS_21 && cmd->scb_type <= OSDP_SCS_28) {
             if (osdp_pd_internal_osdp3_configured(pd)) {
-                return osdp_pd_internal_handle_osdp3_into_tx(pd, cmd);
+                return osdp_pd_internal_handle_osdp3_into_tx(pd, cmd,
+                                                             authentic);
             }
             size_t n = 0;
             if (build_nak(pd, cmd, OSDP_NAK_UNSUPPORTED_SCB, &n) != OSDP_OK) {
@@ -492,7 +571,7 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
             return n;
         }
         if (osdp_pd_internal_sc_configured(pd)) {
-            return osdp_pd_internal_handle_sc_into_tx(pd, cmd);
+            return osdp_pd_internal_handle_sc_into_tx(pd, cmd, authentic);
         }
         size_t n = 0;
         if (build_nak(pd, cmd, OSDP_NAK_UNSUPPORTED_SCB, &n) != OSDP_OK) {
@@ -561,6 +640,14 @@ static size_t handle_command_into_tx(osdp_pd_t *pd, const osdp_frame_t *cmd)
         return n;
     }
 
+    /* Out of sequence: refuse it before it can act. Checked after the
+     * security refusals above, which tell the ACU something more useful. */
+    if (osdp_pd_internal_sequence_unexpected(pd, cmd)) {
+        size_t n = 0;
+        (void)build_nak(pd, cmd, OSDP_NAK_UNEXPECTED_SEQUENCE, &n);
+        return n;
+    }
+
     /* Decide the reply. Everything that knows what a command MEANS —
      * library-handled osdp_COMSET / osdp_FILETRANSFER, the application
      * handler, the KEYSET hook, reader-state observation — lives in the
@@ -615,9 +702,6 @@ static void cache_reply(osdp_pd_t          *pd,
     } else {
         pd->last_cmd_len = 0;
     }
-
-    pd->last_seq  = cmd->sequence;
-    pd->have_last = true;
 }
 
 /* True iff `cmd` is byte-identical to the previously accepted command,
@@ -655,14 +739,34 @@ static void process_frame(osdp_pd_t *pd, const osdp_frame_t *cmd)
      * form and would otherwise be answered from the cache forever. */
     pd->reply_cacheable = true;
 
-    const size_t built = handle_command_into_tx(pd, cmd);
+    bool         authentic = true;
+    const size_t built     = handle_command_into_tx(pd, cmd, &authentic);
+    if (!authentic) {
+        /* The MAC did not verify, so nothing shows this came from the ACU and
+         * it gets no reply. It must not move the sequence reference either:
+         * one forged or damaged frame would otherwise make the ACU's next
+         * genuine command look out of sequence. */
+        return;
+    }
+
     if (pd->reply_cacheable) {
         cache_reply(pd, cmd, built);
     } else {
         /* Not cached, and the previous cache entry must go too: leaving it
          * would let an unrelated later retransmit match a stale command. */
-        pd->have_last = false;
+        pd->last_reply_len = 0;
+        pd->last_cmd_len   = 0;
     }
+
+    /* Every command received becomes the reference for the next one, including
+     * one refused with NAK 0x04. Holding the old reference instead would leave
+     * an ACU that carries on counting out of step: its next command would land
+     * back on the last accepted SQN, where an identical POLL would be answered
+     * from the cache with a stale reply. Adopting the refused SQN costs the
+     * ACU one NAK, after which the two sides agree again. */
+    pd->last_seq  = cmd->sequence;
+    pd->have_last = true;
+
     if (built > 0) {
         send_bytes(pd, pd->tx, built);
     }
@@ -1552,34 +1656,24 @@ void osdp_pd_tick(osdp_pd_t *pd)
         if (r != OSDP_OK) {
             /* A frame that failed its integrity check but is addressed to
              * this PD gets an explicit osdp_NAK 0x01 (spec Table 47 / §5)
-             * so the ACU retransmits with the same SQN instead of waiting
-             * out the reply timeout. It goes out PLAINTEXT even during an
-             * established Secure Channel: NAK 0x01 (and osdp_BUSY) are the
-             * only replies the spec permits outside the SCS packet format
-             * (§ "Interleaving USC packets"). Only integrity failures earn
-             * a reply — the frame's structure and address bytes are sound,
-             * just its check characters aren't. Other decode errors (bad
+             * instead of leaving the ACU to wait out the reply timeout; see
+             * reject_bad_check for the SQN it carries and what it does to a
+             * Secure Channel session. Only integrity failures earn a reply —
+             * the frame's structure and address bytes are sound, just its
+             * check characters aren't. Other decode errors (bad
              * SOM/length/ctrl, truncation, line noise) can't be trusted to
-             * be addressed to us, so they stay silent. Broadcast/config
-             * traffic is likewise left alone: a corrupt frame is too weak a
-             * basis to answer on an address shared with other PDs. */
+             * be addressed to us, so they stay silent. 0x7F earns the NAK
+             * exactly as the PD's own address does (spec 5.9 Table 1). */
             if ((r == OSDP_ERR_BAD_CRC || r == OSDP_ERR_BAD_CHECKSUM) &&
-                !cmd.reply && cmd.address == pd->address) {
-                size_t nak_len = 0;
-                if (osdp_pd_internal_build_nak(pd, &cmd, OSDP_NAK_BAD_CHECK,
-                                               &nak_len) == OSDP_OK &&
-                    nak_len > 0) {
-                    send_bytes(pd, pd->tx, nak_len);
-                }
+                !cmd.reply && addressed_to_pd(pd, cmd.address)) {
+                reject_bad_check(pd, &cmd);
             }
             continue;  /* stream auto-advanced past the bad frame */
         }
         if (cmd.reply) {
             continue;  /* wrong direction for a PD */
         }
-        const bool ours      = (cmd.address == pd->address);
-        const bool broadcast = (cmd.address == OSDP_BROADCAST_ADDR);
-        if (!ours && !broadcast) {
+        if (!addressed_to_pd(pd, cmd.address)) {
             continue;
         }
 

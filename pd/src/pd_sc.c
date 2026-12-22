@@ -48,7 +48,9 @@ static osdp_status_t build_handshake_reply(osdp_pd_t          *pd,
 {
     osdp_frame_t reply;
     (void)memset(&reply, 0, sizeof(reply));
-    reply.address      = pd->address;
+    /* Mirror the inbound address, as every other reply does: a handshake
+     * started at 0x7F is answered at 0xFF (spec 5.9 Table 1, Note 2). */
+    reply.address      = cmd->address;
     reply.reply        = true;
     reply.sequence     = cmd->sequence;
     reply.integrity    = cmd->integrity;
@@ -236,7 +238,8 @@ static size_t handle_scrypt(osdp_pd_t *pd, const osdp_frame_t *cmd)
 
 /* ---- SCS_15 / SCS_17: operational traffic ---------------------------- */
 
-static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
+static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd,
+                                 bool *authentic)
 {
     if (!pd->sc.session.established) {
         size_t n = 0;
@@ -258,18 +261,39 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
         /* MAC mismatch or decrypt failure: silent drop. The ACU will
          * time out and re-issue, which is the protocol's expected
          * recovery path (spec D.6). Sending a NAK with a wrong MAC
-         * would only confuse the chain further. */
+         * would only confuse the chain further. BAD_CRC is how the unwrap
+         * reports a MAC mismatch, and nothing else there returns it. */
+        if (s == OSDP_ERR_BAD_CRC) {
+            *authentic = false;
+        }
         return 0;
     }
 
-    /* Decide the reply via the shared dispatch, exactly as the plaintext and
-     * OSDP 3 paths do — library-handled osdp_COMSET / osdp_FILETRANSFER, the
-     * application handler, the KEYSET hook and reader-state observation all
-     * live there. Only the SCS framing below is specific to this path. */
-    osdp_pd_reply_t reply;
-    const osdp_pd_dispatch_outcome_t outcome =
-        osdp_pd_internal_dispatch(pd, OSDP_PD_CH_OSDP2, cmd->code,
-                                  pd->rx_plain, plaintext_len, &reply);
+    osdp_pd_reply_t            reply;
+    osdp_pd_dispatch_outcome_t outcome;
+    static const uint8_t       bad_sequence = OSDP_NAK_UNEXPECTED_SEQUENCE;
+
+    if (osdp_pd_internal_sequence_unexpected(pd, cmd)) {
+        /* The MAC does not catch a skipped SQN: a command chains from the
+         * PD's last REPLY, so when the ACU gives up on a command the PD never
+         * received, its next one still verifies. The refusal is an ordinary
+         * reply framed below, inside the session (spec D.6) — NAK 0x04 is not
+         * among the replies allowed outside the SCS format — which keeps the
+         * two MAC chains in step. */
+        reply.code        = OSDP_REPLY_NAK;
+        reply.payload     = &bad_sequence;
+        reply.payload_len = 1;
+        outcome           = OSDP_PD_DISPATCH_SEND;
+    } else {
+        /* Decide the reply via the shared dispatch, exactly as the plaintext
+         * and OSDP 3 paths do — library-handled osdp_COMSET / osdp_FILETRANSFER,
+         * the application handler, the KEYSET hook and reader-state
+         * observation all live there. Only the SCS framing below is specific
+         * to this path. */
+        outcome = osdp_pd_internal_dispatch(pd, OSDP_PD_CH_OSDP2, cmd->code,
+                                            pd->rx_plain, plaintext_len,
+                                            &reply);
+    }
     if (outcome == OSDP_PD_DISPATCH_DROP) {
         return 0;  /* unrecognised handler error — drop */
     }
@@ -295,9 +319,8 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
     /* Mirror the inbound destination address, matching the plaintext path
      * (spec 5.9 Note 2): a command addressed to the configuration address
      * 0x7F must be answered at 0x7F | reply-flag, not at the PD's own
-     * address. In practice an established SC session is per-PD so cmd->address
-     * is pd->address here, making this a no-op — but mirroring is what the
-     * spec says and costs nothing, and it keeps all three paths identical. */
+     * address. A session brought up at 0x7F runs there too, so this is not a
+     * no-op. */
     reply_template.address     = cmd->address;
     reply_template.reply       = true;
     reply_template.sequence    = cmd->sequence;
@@ -323,16 +346,26 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd)
 /* ---- Dispatch --------------------------------------------------------- */
 
 size_t osdp_pd_internal_handle_sc_into_tx(osdp_pd_t          *pd,
-                                          const osdp_frame_t *cmd)
+                                          const osdp_frame_t *cmd,
+                                          bool               *authentic)
 {
     switch (cmd->scb_type) {
     case OSDP_SCS_11:
-        return handle_chlng(pd, cmd);
     case OSDP_SCS_13:
-        return handle_scrypt(pd, cmd);
+        /* Handshake frames carry no MAC, so the sequence is checked before
+         * they touch any session state. The NAK is plaintext, like every
+         * other handshake refusal. */
+        if (osdp_pd_internal_sequence_unexpected(pd, cmd)) {
+            size_t n = 0;
+            (void)osdp_pd_internal_build_nak(pd, cmd,
+                                             OSDP_NAK_UNEXPECTED_SEQUENCE, &n);
+            return n;
+        }
+        return (cmd->scb_type == OSDP_SCS_11) ? handle_chlng(pd, cmd)
+                                              : handle_scrypt(pd, cmd);
     case OSDP_SCS_15:
     case OSDP_SCS_17:
-        return handle_operational(pd, cmd);
+        return handle_operational(pd, cmd, authentic);
     default: {
         /* SCB types we never expect on the ACU→PD direction
          * (SCS_12/14/16/18 are reply-direction; anything else is

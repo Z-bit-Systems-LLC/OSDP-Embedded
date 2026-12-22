@@ -19,6 +19,11 @@
 
 struct serial_ctx {
     HANDLE handle;
+
+    /* Spec 5.7 idle-line guard: the line rate, and the performance-counter
+     * time of the last read that returned bytes (0 until one has). */
+    unsigned int  baud;
+    LARGE_INTEGER last_rx;
 };
 
 static int win_read(void *user, uint8_t *buf, size_t cap)
@@ -31,7 +36,38 @@ static int win_read(void *user, uint8_t *buf, size_t cap)
     if (!ReadFile(ctx->handle, buf, (DWORD)cap, &got, NULL)) {
         return 0;
     }
+    if (got > 0) {
+        (void)QueryPerformanceCounter(&ctx->last_rx);
+    }
     return (int)got;
+}
+
+/* Spec 5.7 two-character idle time before driving the line; see
+ * wait_for_idle_line in tools/osdp-pd-mock/serial_win.c. The ACU usually
+ * sends long after the last reply, so this rarely waits — except for a
+ * command sent from inside a reply or SC-event callback, such as a
+ * re-handshake right after SESSION_LOST. */
+#define SERIAL_IDLE_BITS 20U   /* 2 characters x 10 bits (8-N-1) */
+
+static void wait_for_idle_line(const serial_ctx_t *ctx)
+{
+    if (ctx->last_rx.QuadPart == 0 || ctx->baud == 0U) {
+        return;
+    }
+    LARGE_INTEGER freq;
+    if (!QueryPerformanceFrequency(&freq)) {
+        return;
+    }
+    const LONGLONG deadline = ctx->last_rx.QuadPart +
+        (freq.QuadPart * SERIAL_IDLE_BITS) / (LONGLONG)ctx->baud;
+    LARGE_INTEGER now;
+    for (;;) {
+        (void)QueryPerformanceCounter(&now);
+        if (now.QuadPart >= deadline) {
+            return;
+        }
+        (void)SwitchToThread();
+    }
 }
 
 static int win_write(void *user, const uint8_t *buf, size_t len)
@@ -40,6 +76,7 @@ static int win_write(void *user, const uint8_t *buf, size_t len)
     if (ctx == NULL || ctx->handle == INVALID_HANDLE_VALUE) {
         return 0;
     }
+    wait_for_idle_line(ctx);
     DWORD written = 0;
     if (!WriteFile(ctx->handle, buf, (DWORD)len, &written, NULL)) {
         return 0;
@@ -130,6 +167,7 @@ serial_ctx_t *serial_open(const char *port_name,
         return NULL;
     }
     ctx->handle = h;
+    ctx->baud   = baud;
 
     transport->read   = win_read;
     transport->write  = win_write;
