@@ -690,17 +690,68 @@ that aren't explicit in the spec:
   check; on `OSDP_ERR_BAD_CRC` / `_BAD_CHECKSUM` those fields are valid while
   the rest of `*out` is not. Bad-check frames for another address and
   non-integrity decode errors stay silent; one sent to 0x7F is NAK'd like one
-  sent to the PD's own address. Implemented in `pd/src/pd.c::osdp_pd_tick`.
+  sent to the PD's own address.
+  **During an established session the NAK goes out on SQN 0 and the PD
+  drops the session** (spec D.6 offers that or silence; silence costs the
+  ACU a reply timeout to learn the same thing), so the ACU re-handshakes
+  before resending. Mid-handshake, with no session yet, it stays on the
+  command's SQN and the handshake survives — a corrupted CHLNG/SCRYPT is
+  just resent. Implemented in `pd/src/pd.c::reject_bad_check`, called from
+  `osdp_pd_tick`.
+- **The ACU resends after `osdp_NAK 0x01` or `osdp_BUSY` on the same
+  SQN**, exactly as after a timeout (spec 7.1 / 5.8 for the NAK, 5.4 for
+  BUSY): the PD never processed the command, so it is still the one
+  outstanding. Every other reply, including other NAKs, advances the SQN.
+  `acu/src/acu.c::osdp_acu_internal_deliver_reply`.
+- **The ACU side of `osdp_BUSY`** (`acu/src/acu.c::process_reply`, ahead
+  of every other check). BUSY always arrives on SQN 0, so it is matched
+  to the outstanding command by being BUSY, not by its SQN — matching on
+  SQN dropped every BUSY to a command on SQN 1..3, and the app saw a
+  reply timeout. It is exempt from both session-ending rules it would
+  otherwise trip (5.9 SQN zero, "except during osdp_BUSY"; D.1.4
+  plaintext), and it changes no SC phase and no MAC chain state. So a
+  resend on the kept SQN wraps to the identical bytes: the command "in
+  its original form" that 7.19 asks for. It reaches `reply_cb` as
+  `OSDP_REPLY_BUSY`; resending is the application's call, since the ACU
+  does not auto-retry anything. A BUSY with nothing outstanding is
+  dropped.
 - **ACU session-loss conditions** (any one terminates the SC session,
   fires `OSDP_ACU_SC_EVENT_SESSION_LOST` or `_HANDSHAKE_FAILED`, and
   resets the slot to IDLE; the application can re-handshake at will):
   - MAC verification fails on an inbound SCS_16/18 (D.1.4).
   - A non-BUSY plaintext reply arrives during ESTABLISHED (D.1.4).
-  - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal).
+  - The PD replies with SQN=0 during ESTABLISHED (5.9 reset signal) —
+    any reply but `osdp_BUSY`, whose SQN is always 0.
   - The PD goes silent for `OSDP_ACU_OFFLINE_TIMEOUT_MS` (5.7).
   - During the handshake itself: bad Client Cryptogram in CCRYPT, or
-    `sec_blk_data[0] == 0xFF` in RMAC_I, or the offline timeout fires
-    while still in `AWAITING_*`.
+    `sec_blk_data[0] == 0xFF` in RMAC_I, or a plaintext `osdp_NAK` to
+    `osdp_CHLNG` / `osdp_SCRYPT` (a PD with SC disabled, or a corrupted
+    handshake command), or the offline timeout fires while still in
+    `AWAITING_*`.
+
+  **A NAK that ends the session reaches `reply_cb` first**, carrying the
+  command it answers, then the SC event fires — so the application sees
+  *why* (`0x01` damaged in transit, `0x06` the PD wants a fresh session)
+  without a new member on the public `osdp_acu_sc_event_t`. Other
+  session-ending replies drop the in-flight command with neither
+  `reply_cb` nor `timeout_cb`. Callbacks may re-enter: osdp-acu-mock calls
+  `osdp_acu_start_sc_handshake` from its SESSION_LOST handler, so all slot
+  state is settled before either callback runs and nothing touches the
+  slot after (`acu/src/acu_sc.c::osdp_acu_internal_terminate_sc_on_nak`).
+
+## Line turnaround (spec 5.7) is the transport's job
+
+Spec 5.7 requires two characters of idle line (20 bit-times at 8-N-1,
+2.08 ms at 9600) before a device drives the channel. The PD replies in the
+tick that completes a command, often microseconds later, so the wait has to
+happen somewhere — and it is **in the transport `write()`, not the
+library**. The core cannot sleep and keeps only a millisecond clock, too
+coarse to time 174 µs at 115200. Deferring the reply to a later tick was
+considered and not taken. The obligation is documented on both transport
+structs and in `docs/PD_GUIDE.md`. Every transmitting tool implements it:
+`tools/osdp-pd-mock` and `tools/osdp-acu-mock` time it from the last read
+that returned bytes (`serial_*.c`), and `tools/osdp-mcp` sleeps it before
+every write. A new transport should do the same.
 
 ## Out of scope (do not introduce without explicit user approval)
 

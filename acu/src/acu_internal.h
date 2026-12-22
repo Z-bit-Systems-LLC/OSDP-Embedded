@@ -51,6 +51,15 @@ void osdp_acu_internal_handle_rmac_i(osdp_acu_t          *acu,
 void osdp_acu_internal_terminate_sc(osdp_acu_t          *acu,
                                     osdp_acu_pd_slot_t  *slot);
 
+/* As osdp_acu_internal_terminate_sc, for a plaintext osdp_NAK that answers
+ * the slot's outstanding command and ends its session or handshake: resets
+ * the slot, hands the NAK to reply_cb with the command it answers, then fires
+ * SESSION_LOST or HANDSHAKE_FAILED. The caller has established that `frame`
+ * is such a NAK. */
+void osdp_acu_internal_terminate_sc_on_nak(osdp_acu_t          *acu,
+                                           osdp_acu_pd_slot_t  *slot,
+                                           const osdp_frame_t  *frame);
+
 /* Handle an inbound SCS_16 / SCS_18 reply for a slot whose session
  * is ESTABLISHED. Verifies the MAC, decrypts (for SCS_18), and
  * delivers the plaintext payload through the application's
@@ -62,7 +71,8 @@ void osdp_acu_internal_handle_sc_reply(osdp_acu_t          *acu,
 
 /* Shared between the plaintext and SC-unwrapped reply paths in acu.c
  * and acu_sc.c. Mark the PD online, advance the slot's SQN past the
- * just-replied command, and fire reply_cb with the supplied
+ * just-replied command (except after osdp_NAK 0x01 or osdp_BUSY, whose
+ * resend reuses the SQN), and fire reply_cb with the supplied
  * (plaintext) payload bytes. The caller has already validated SQN
  * and any MAC/payload-decryption upstream. */
 void osdp_acu_internal_deliver_reply(osdp_acu_t          *acu,

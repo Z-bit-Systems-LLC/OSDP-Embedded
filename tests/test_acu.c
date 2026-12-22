@@ -450,6 +450,172 @@ static void test_timeout_then_retry_reuses_same_sqn(void)
     TEST_ASSERT_EQUAL_UINT8(0, cmd.sequence);
 }
 
+/* Send POLL and return the SQN it went out on. */
+static uint8_t send_poll_and_read_sqn(osdp_acu_t *acu, mock_transport_t *m)
+{
+    m->outgoing_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+                      osdp_acu_send_command(acu, 0x10, OSDP_CMD_POLL,
+                                            NULL, 0));
+    osdp_frame_t cmd;
+    decode_outgoing(m, &cmd);
+    return cmd.sequence;
+}
+
+/* osdp_NAK 0x01 says the PD received the command with bad check characters
+ * and did not act on it. Spec 7.1 has the ACU resend it on the SAME SQN, as
+ * after a timeout; advancing would tell the PD its last reply arrived and
+ * that the resend is a new command. Every other NAK is an answer to the
+ * command and advances the sequence as before. */
+static void test_nak_bad_check_keeps_the_sqn_for_the_resend(void)
+{
+    osdp_acu_pd_slot_t slots[1];
+    osdp_acu_t acu;
+    mock_transport_t m;
+    osdp_acu_transport_t t;
+    mock_init(&m, &t);
+    osdp_acu_init(&acu, slots, 1);
+    osdp_acu_set_transport(&acu, &t);
+    osdp_acu_register_pd(&acu, 0, 0x10);
+    acu_test_ctx_t ctx = {0};
+    wire_callbacks(&acu, &ctx);
+
+    /* SQN 0 → ACK, so the next command is on SQN 1. */
+    TEST_ASSERT_EQUAL_UINT8(0, send_poll_and_read_sqn(&acu, &m));
+    inject_reply(&m, 0x10, OSDP_REPLY_ACK, 0, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+
+    /* SQN 1 → NAK 0x01. It still reaches the application, which decides
+     * whether to resend. */
+    TEST_ASSERT_EQUAL_UINT8(1, send_poll_and_read_sqn(&acu, &m));
+    static const uint8_t bad_check[] = { OSDP_NAK_BAD_CHECK };
+    inject_reply(&m, 0x10, OSDP_REPLY_NAK, 1, bad_check, sizeof(bad_check),
+                 OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(2, ctx.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, ctx.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, ctx.reply.last_payload[0]);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, 0x10));
+
+    /* The resend goes out on SQN 1 again. */
+    TEST_ASSERT_EQUAL_UINT8(1, send_poll_and_read_sqn(&acu, &m));
+
+    /* A NAK for any other reason answers the command: SQN moves on. */
+    static const uint8_t unknown_cmd[] = { OSDP_NAK_UNKNOWN_CMD };
+    inject_reply(&m, 0x10, OSDP_REPLY_NAK, 1, unknown_cmd,
+                 sizeof(unknown_cmd), OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(3, ctx.reply.call_count);
+    TEST_ASSERT_EQUAL_UINT8(2, send_poll_and_read_sqn(&acu, &m));
+}
+
+/* osdp_BUSY always carries SQN 0 (spec 7.19), whatever the command's SQN.
+ * The ACU used to match it against the command's SQN like any other reply,
+ * so a BUSY to a command on SQN 1..3 was dropped and the application saw a
+ * reply timeout 200 ms later. It must reach reply_cb as the answer to the
+ * outstanding command, and the resend goes out on the same SQN (spec 5.4:
+ * "as it would if the command delivery timed out"). */
+static void test_busy_on_sqn_zero_reaches_reply_cb_and_keeps_the_sqn(void)
+{
+    osdp_acu_pd_slot_t slots[1];
+    osdp_acu_t acu;
+    mock_transport_t m;
+    osdp_acu_transport_t t;
+    mock_init(&m, &t);
+    osdp_acu_init(&acu, slots, 1);
+    osdp_acu_set_transport(&acu, &t);
+    osdp_acu_register_pd(&acu, 0, 0x10);
+    acu_test_ctx_t ctx = {0};
+    wire_callbacks(&acu, &ctx);
+
+    TEST_ASSERT_EQUAL_UINT8(0, send_poll_and_read_sqn(&acu, &m));
+    inject_reply(&m, 0x10, OSDP_REPLY_ACK, 0, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+
+    /* POLL on SQN 1 → BUSY on SQN 0. */
+    TEST_ASSERT_EQUAL_UINT8(1, send_poll_and_read_sqn(&acu, &m));
+    m.now_ms = 50;
+    inject_reply(&m, 0x10, OSDP_REPLY_BUSY, 0, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(2, ctx.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_BUSY, ctx.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_POLL,   ctx.reply.last.cmd_code);
+    TEST_ASSERT_EQUAL_HEX8(0x10,            ctx.reply.last.pd_address);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, 0x10));
+
+    /* Answered, so no timeout follows. */
+    m.now_ms = 50U + OSDP_ACU_REPLY_TIMEOUT_MS + 1U;
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(0, ctx.timeout.call_count);
+
+    /* The resend reuses SQN 1; the real answer then moves the sequence on. */
+    TEST_ASSERT_EQUAL_UINT8(1, send_poll_and_read_sqn(&acu, &m));
+    inject_reply(&m, 0x10, OSDP_REPLY_ACK, 1, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(3, ctx.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, ctx.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_UINT8(2, send_poll_and_read_sqn(&acu, &m));
+}
+
+/* The first command on a fresh slot goes out on SQN 0, so its BUSY matched
+ * by accident and was delivered — but as an ordinary reply that advanced the
+ * sequence. The resend then went out on SQN 1, a command the PD had never
+ * seen the predecessor of. */
+static void test_busy_to_the_first_command_keeps_sqn_zero(void)
+{
+    osdp_acu_pd_slot_t slots[1];
+    osdp_acu_t acu;
+    mock_transport_t m;
+    osdp_acu_transport_t t;
+    mock_init(&m, &t);
+    osdp_acu_init(&acu, slots, 1);
+    osdp_acu_set_transport(&acu, &t);
+    osdp_acu_register_pd(&acu, 0, 0x10);
+    acu_test_ctx_t ctx = {0};
+    wire_callbacks(&acu, &ctx);
+
+    TEST_ASSERT_EQUAL_UINT8(0, send_poll_and_read_sqn(&acu, &m));
+    inject_reply(&m, 0x10, OSDP_REPLY_BUSY, 0, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(1, ctx.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_BUSY, ctx.reply.last.reply_code);
+
+    TEST_ASSERT_EQUAL_UINT8(0, send_poll_and_read_sqn(&acu, &m));
+}
+
+/* A BUSY answers the outstanding command or nothing. With no command
+ * outstanding, or on an SQN that is neither 0 nor the command's, it is
+ * dropped and the command it does not answer keeps waiting. */
+static void test_busy_that_answers_nothing_is_dropped(void)
+{
+    osdp_acu_pd_slot_t slots[1];
+    osdp_acu_t acu;
+    mock_transport_t m;
+    osdp_acu_transport_t t;
+    mock_init(&m, &t);
+    osdp_acu_init(&acu, slots, 1);
+    osdp_acu_set_transport(&acu, &t);
+    osdp_acu_register_pd(&acu, 0, 0x10);
+    acu_test_ctx_t ctx = {0};
+    wire_callbacks(&acu, &ctx);
+
+    /* Nothing outstanding. */
+    inject_reply(&m, 0x10, OSDP_REPLY_BUSY, 0, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(0, ctx.reply.call_count);
+
+    TEST_ASSERT_EQUAL_UINT8(0, send_poll_and_read_sqn(&acu, &m));
+    inject_reply(&m, 0x10, OSDP_REPLY_ACK, 0, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+
+    /* POLL on SQN 1; a BUSY on SQN 2 answers some other command. */
+    TEST_ASSERT_EQUAL_UINT8(1, send_poll_and_read_sqn(&acu, &m));
+    inject_reply(&m, 0x10, OSDP_REPLY_BUSY, 2, NULL, 0, OSDP_INTEGRITY_CRC);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(1, ctx.reply.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_busy(&acu, 0x10));
+}
+
 static void test_multi_pd_isolated_state(void)
 {
     osdp_acu_pd_slot_t slots[2];
@@ -731,6 +897,10 @@ int main(void)
     RUN_TEST(test_command_frames_inbound_are_ignored);
     RUN_TEST(test_reply_timeout_fires_after_200ms);
     RUN_TEST(test_timeout_then_retry_reuses_same_sqn);
+    RUN_TEST(test_nak_bad_check_keeps_the_sqn_for_the_resend);
+    RUN_TEST(test_busy_on_sqn_zero_reaches_reply_cb_and_keeps_the_sqn);
+    RUN_TEST(test_busy_to_the_first_command_keeps_sqn_zero);
+    RUN_TEST(test_busy_that_answers_nothing_is_dropped);
     RUN_TEST(test_multi_pd_isolated_state);
     RUN_TEST(test_pd_offline_after_eight_seconds_silence);
     RUN_TEST(test_a_truncated_reply_does_not_poison_the_retry);

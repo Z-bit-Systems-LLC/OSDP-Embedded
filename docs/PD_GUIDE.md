@@ -306,6 +306,49 @@ UART handle, socket, or device struct.
 > inside `write` around the byte push (assert DE, send, wait for the last
 > byte to clear the shift register, deassert).
 
+### Wait for the line to go idle before replying (spec 5.7)
+
+Spec 5.7: *"The transmitting device shall guarantee an equivalent of two
+UTF-8 characters idle time before it may access the communication
+channel."* An RS-485 signal converter or multiplexer uses that gap to notice
+the ACU has stopped driving the line and to turn around. Start sooner and
+the first bytes of the reply can be lost while the converter is still
+facing the other way. The ACU then sees a reply with a bad check
+character, or no reply at all, and retransmits.
+
+The PD builds and writes its reply in the same `osdp_pd_tick` that
+completes the command. On a microcontroller that is microseconds after the
+command's last byte, well inside the required gap. Two characters at 8-N-1
+are 20 bit-times:
+
+| Baud   | Idle time |
+| ------ | --------- |
+| 9600   | 2.08 ms   |
+| 19200  | 1.04 ms   |
+| 38400  | 521 µs    |
+| 57600  | 347 µs    |
+| 115200 | 174 µs    |
+
+The library cannot provide this wait. It has no I/O and cannot sleep, and
+its only clock is the millisecond `now_ms`. So **`write` must not start
+transmitting until 20 bit-times have passed since the last byte was
+received.** The usual way is to note a timestamp from a microsecond timer
+(or the UART's own idle-line interrupt) whenever `read` returns bytes, and
+have `write` wait out whatever is left of the gap. A reply that already
+follows a long processing delay then doesn't wait at all. Use the current
+baud, which changes after an accepted `osdp_COMSET`.
+
+This is not a theoretical concern. OSDP.Net's PD was replying a median
+71 µs after each command, and a Mercury panel retransmitted about a quarter
+of the commands it sent it. With the gap waited out, plus an unrelated fix
+for a PD that discarded inbound bytes before replying, retransmissions fell
+from 27% to 3.5%.
+
+Every tool here that transmits does this. The serial adapters of
+`tools/osdp-pd-mock` and `tools/osdp-acu-mock` (`serial_win.c`,
+`serial_posix.c`) time the wait from the last read that returned bytes;
+`tools/osdp-mcp` waits the same 20 bit-times before every write.
+
 ---
 
 ## `osdp_pd_set_command_handler` — your device logic
@@ -322,7 +365,10 @@ the handler only ever sees clean, plaintext commands. A frame that fails
 its CRC/checksum but is addressed to this PD (or `0x7F`) is answered `NAK 0x01`
 (`OSDP_NAK_BAD_CHECK`) automatically — the ACU retransmits with the same
 sequence number — while bad-check frames for other addresses are dropped
-silently:
+silently. During a Secure Channel session the NAK instead goes out
+unencrypted on sequence number 0 and the PD ends the session (spec D.6),
+so the ACU re-handshakes and then resends the command; your handler never
+saw the damaged one:
 
 ```c
 osdp_status_t handler(void *user,
@@ -1146,6 +1192,14 @@ bool sc_up = osdp_pd_sc_established(&pd);
 > key (clear-only or install-only) stays permissive. You don't manage any of
 > this; `osdp_pd_sc_established()` simply flips to `false` when a session is
 > torn down this way.
+>
+> A command that arrives with a bad CRC or checksum ends the session too.
+> Spec D.6 gives a PD in a session two options: ignore the damaged command,
+> or answer an unencrypted `NAK 0x01` on sequence number 0, which ends the
+> session. This PD answers, so the ACU learns at once instead of waiting
+> out a reply timeout. A damaged `osdp_CHLNG` or `osdp_SCRYPT`, with no
+> session yet, is NAK'd on its own sequence number and the handshake in
+> progress is kept.
 
 ---
 

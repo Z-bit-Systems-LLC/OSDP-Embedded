@@ -359,9 +359,12 @@ static void test_bad_crc_command_addressed_to_pd_naks_bad_check(void)
 
     /* Build a valid POLL to this PD, then corrupt its CRC. Because it is
      * addressed to us, the PD answers NAK 0x01 (bad check) so the ACU
-     * retransmits with the same SQN — rather than dropping it silently. */
+     * retransmits with the same SQN — rather than dropping it silently.
+     * With no Secure Channel session the NAK carries the command's SQN
+     * (under SC it goes out on SQN 0 instead; see test_pd_sc.c). */
     osdp_frame_t f = {0};
     f.address = 0x05; f.integrity = OSDP_INTEGRITY_CRC; f.code = OSDP_CMD_POLL;
+    f.sequence = 2;
     uint8_t buf[16]; size_t n = 0;
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_frame_build(&f, buf, sizeof(buf), &n));
     buf[n - 1] ^= 0xFF;   /* corrupt CRC MSB */
@@ -374,6 +377,7 @@ static void test_bad_crc_command_addressed_to_pd_naks_bad_check(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
     TEST_ASSERT_EQUAL_size_t(1, reply.payload_len);
     TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, reply.payload[0]);
+    TEST_ASSERT_EQUAL_UINT8(2, reply.sequence);
 }
 
 /* ---- Sequence number policing (spec 5.9 Table 2) ----------------------- */

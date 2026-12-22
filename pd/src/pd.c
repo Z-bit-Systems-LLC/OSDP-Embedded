@@ -439,6 +439,43 @@ static void check_interchar_timeout(osdp_pd_t *pd)
     }
 }
 
+/* Answer a command addressed to this PD that failed its check characters with
+ * osdp_NAK 0x01 (spec Table 47), sent PLAINTEXT whatever the channel state:
+ * NAK 0x01 is one of the three replies the spec permits outside the SCS
+ * format. `cmd` carries only the frame identity osdp_frame_decode surfaces on
+ * an integrity failure (address, reply, sequence, integrity), which is all
+ * build_reply reads.
+ *
+ * Outside a Secure Channel session the NAK carries the command's SQN, so the
+ * ACU resends the command on that same SQN (spec 7.1, 5.8).
+ *
+ * During an established session spec D.6 allows a PD exactly two responses to
+ * a link-level error: ignore the command and wait for the ACU to retransmit,
+ * or answer with an unencrypted NAK 0x01 on SQN ZERO, which terminates the
+ * session. Answering on the command's own SQN while keeping the session — what
+ * this PD used to do — is neither, and an ACU that follows D.6 cannot tell
+ * whether the command was carried out. This PD takes the second option, so the
+ * ACU learns at once instead of after a reply timeout, and drops its own
+ * session to match. The ACU then re-handshakes and resends the command, which
+ * the PD never acted on. SQN zero resets the sequence as well (spec 5.9
+ * Table 2), so the retransmit cache goes with the session. */
+static void reject_bad_check(osdp_pd_t *pd, const osdp_frame_t *cmd)
+{
+    osdp_frame_t answered = *cmd;
+    if (pd->sc.session.established) {
+        osdp_sc_session_init(&pd->sc.session);
+        pd->sc.got_chlng   = false;
+        pd->have_last      = false;
+        answered.sequence  = 0;
+    }
+
+    size_t nak_len = 0;
+    if (build_nak(pd, &answered, OSDP_NAK_BAD_CHECK, &nak_len) == OSDP_OK &&
+        nak_len > 0) {
+        send_bytes(pd, pd->tx, nak_len);
+    }
+}
+
 /* Clear-text (unsecured) commands a full-security PD still answers before a
  * Secure Channel session is established: the discovery and comms-config
  * commands the ACU legitimately needs to find the PD and bring SC up
@@ -1506,24 +1543,17 @@ void osdp_pd_tick(osdp_pd_t *pd)
         if (r != OSDP_OK) {
             /* A frame that failed its integrity check but is addressed to
              * this PD gets an explicit osdp_NAK 0x01 (spec Table 47 / §5)
-             * so the ACU retransmits with the same SQN instead of waiting
-             * out the reply timeout. It goes out PLAINTEXT even during an
-             * established Secure Channel: NAK 0x01 (and osdp_BUSY) are the
-             * only replies the spec permits outside the SCS packet format
-             * (§ "Interleaving USC packets"). Only integrity failures earn
-             * a reply — the frame's structure and address bytes are sound,
-             * just its check characters aren't. Other decode errors (bad
+             * instead of leaving the ACU to wait out the reply timeout; see
+             * reject_bad_check for the SQN it carries and what it does to a
+             * Secure Channel session. Only integrity failures earn a reply —
+             * the frame's structure and address bytes are sound, just its
+             * check characters aren't. Other decode errors (bad
              * SOM/length/ctrl, truncation, line noise) can't be trusted to
              * be addressed to us, so they stay silent. 0x7F earns the NAK
              * exactly as the PD's own address does (spec 5.9 Table 1). */
             if ((r == OSDP_ERR_BAD_CRC || r == OSDP_ERR_BAD_CHECKSUM) &&
                 !cmd.reply && addressed_to_pd(pd, cmd.address)) {
-                size_t nak_len = 0;
-                if (osdp_pd_internal_build_nak(pd, &cmd, OSDP_NAK_BAD_CHECK,
-                                               &nak_len) == OSDP_OK &&
-                    nak_len > 0) {
-                    send_bytes(pd, pd->tx, nak_len);
-                }
+                reject_bad_check(pd, &cmd);
             }
             continue;  /* stream auto-advanced past the bad frame */
         }

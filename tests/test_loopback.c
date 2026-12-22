@@ -562,6 +562,35 @@ static void test_buzzer_beeps_then_falls_silent(void)
     TEST_ASSERT_FALSE(r.pd_buz.sounding);
 }
 
+/* The two halves of NAK 0x01 recovery have to agree. The PD never acted on the
+ * damaged command, so its sequence reference does not move; an ACU that moved
+ * on to the next SQN for the resend would be refused with NAK 0x04. */
+static void test_damaged_command_is_resent_and_accepted(void)
+{
+    rig_t r;
+    rig_init(&r, 0x10);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+                      osdp_acu_send_command(&r.acu, 0x10, OSDP_CMD_POLL,
+                                            NULL, 0));
+    cycle(&r, 2);
+
+    const uint8_t reply_type = 0x00;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+                      osdp_acu_send_command(&r.acu, 0x10, OSDP_CMD_ID,
+                                            &reply_type, 1));
+    r.wire.a2p[r.wire.a2p_len - 1] ^= 0xFFU;   /* damage the CRC in flight */
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, r.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, r.reply.last_payload[0]);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+                      osdp_acu_send_command(&r.acu, 0x10, OSDP_CMD_ID,
+                                            &reply_type, 1));
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r.reply.last.reply_code);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -574,5 +603,6 @@ int main(void)
     RUN_TEST(test_led_steady_colour_tracked_on_both_sides);
     RUN_TEST(test_led_temporary_timer_expires_to_permanent);
     RUN_TEST(test_buzzer_beeps_then_falls_silent);
+    RUN_TEST(test_damaged_command_is_resent_and_accepted);
     return UNITY_END();
 }
