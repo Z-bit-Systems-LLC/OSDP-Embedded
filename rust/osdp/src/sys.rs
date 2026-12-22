@@ -1810,6 +1810,8 @@ mod acu_ffi {
         pub osdp3_rnd_b: [u8; OSDP3_RND_LEN],
         pub osdp3_cuid: [u8; OSDP3_CUID_LEN],
         pub osdp3_session: osdp3_session_t,
+        pub osdp3_resend_due: bool,
+        pub osdp3_sent_tag: [u8; OSDP3_TAG_LEN],
     }
 
     #[repr(C)]

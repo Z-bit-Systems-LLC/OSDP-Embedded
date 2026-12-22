@@ -112,6 +112,15 @@ void osdp_acu_internal_handle_rmac_i2(osdp_acu_t          *acu,
 void osdp_acu_internal_terminate_osdp3(osdp_acu_t          *acu,
                                      osdp_acu_pd_slot_t  *slot);
 
+/* Wrap `frame` as SCS_27 into acu->tx_buf for a slot whose OSDP 3 session is
+ * ESTABLISHED. After a timeout (slot->osdp3_resend_due) this reproduces the
+ * unanswered frame under its original nonce, and refuses anything else: it
+ * ends the session and returns OSDP_ERR_NOT_SUPPORTED with nothing to send. */
+osdp_status_t osdp_acu_internal_wrap_osdp3_command(osdp_acu_t          *acu,
+                                                 osdp_acu_pd_slot_t  *slot,
+                                                 const osdp_frame_t  *frame,
+                                                 size_t              *written);
+
 /* The OSDP 3 counterpart of osdp_acu_internal_terminate_sc_on_nak. */
 void osdp_acu_internal_terminate_osdp3_on_nak(osdp_acu_t          *acu,
                                             osdp_acu_pd_slot_t  *slot,

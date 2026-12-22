@@ -161,7 +161,10 @@ void osdp3_session_init(osdp3_session_t *session);
  * encrypted. The 16-byte GCM tag is appended before the integrity
  * bytes. `out_buf` may NOT alias the template's payload pointer.
  *
- * On success, increments session->counter. */
+ * On success, increments session->counter. So never wrap a message a second
+ * time to resend it: repeat the bytes of the first frame. The peer may already
+ * have used the next counter value for its reply, and a GCM nonce used for two
+ * different messages gives away both plaintexts and the authentication key. */
 osdp_status_t osdp3_wrap_frame(
     const osdp3_crypto_t *crypto,
     osdp3_session_t      *session,

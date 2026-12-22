@@ -243,6 +243,7 @@ void osdp_acu_internal_handle_rmac_i2(osdp_acu_t          *acu,
     (void)memcpy(slot->osdp3_session.cuid, slot->osdp3_cuid, OSDP3_CUID_LEN);
     slot->osdp3_session.counter     = 0;
     slot->osdp3_session.established  = true;
+    slot->osdp3_resend_due           = false;
 
     slot->next_seq = advance_sqn(slot->pending_seq);
     slot->waiting  = false;
@@ -325,6 +326,55 @@ void osdp_acu_internal_terminate_osdp3_on_nak(osdp_acu_t          *acu,
     if (fire) {
         fire_sc_event(acu, address, kind);
     }
+}
+
+/* ---- Operational commands --------------------------------------------- */
+
+osdp_status_t osdp_acu_internal_wrap_osdp3_command(osdp_acu_t          *acu,
+                                                 osdp_acu_pd_slot_t  *slot,
+                                                 const osdp_frame_t  *frame,
+                                                 size_t              *written)
+{
+    /* Wrapping a command advances the counter that both directions draw their
+     * nonce from, so by the time a reply is overdue this side is at N+1. The PD
+     * is still at N if the command was lost, and has encrypted its reply at N+1
+     * if the reply was. Encrypting the resend at N+1 is therefore wrong both
+     * ways: unreadable in the first case, and in the second a second message
+     * under a spent GCM nonce, which exposes both plaintexts and the
+     * authentication key. The frame sent at N, repeated exactly, is right in
+     * both: the PD either reads it for the first time or recognises the
+     * retransmit and replays its reply (spec 5.9). */
+    const uint32_t counter = slot->osdp3_session.counter;
+    if (slot->osdp3_resend_due) {
+        slot->osdp3_session.counter = counter - 1U;
+    }
+
+    const osdp_status_t s = osdp3_wrap_frame(
+        &acu->osdp3_crypto, &slot->osdp3_session, frame,
+        acu->tx_buf, sizeof(acu->tx_buf), written);
+    if (s != OSDP_OK) {
+        slot->osdp3_session.counter = counter;
+        return s;
+    }
+
+    const size_t check_len =
+        (frame->integrity == OSDP_INTEGRITY_CRC) ? 2U : 1U;
+    const uint8_t *tag = &acu->tx_buf[*written - check_len - OSDP3_TAG_LEN];
+    if (!slot->osdp3_resend_due) {
+        (void)memcpy(slot->osdp3_sent_tag, tag, OSDP3_TAG_LEN);
+        return OSDP_OK;
+    }
+    if (memcmp(slot->osdp3_sent_tag, tag, OSDP3_TAG_LEN) == 0) {
+        slot->osdp3_resend_due = false;
+        return OSDP_OK;
+    }
+
+    /* A different command under a nonce already used. It must not leave this
+     * buffer, and there is no counter value known to be safe for it. */
+    (void)memset(acu->tx_buf, 0, *written);
+    *written = 0;
+    osdp_acu_internal_terminate_osdp3(acu, slot);
+    return OSDP_ERR_NOT_SUPPORTED;
 }
 
 void osdp_acu_internal_handle_osdp3_reply(osdp_acu_t          *acu,

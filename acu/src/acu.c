@@ -424,6 +424,8 @@ static void scan_timeouts_and_offline(osdp_acu_t *acu)
                 /* Per spec retry semantics: keep next_seq pointing at
                  * the same SQN so the caller's retry uses it. */
                 slot->next_seq = seq;
+                slot->osdp3_resend_due =
+                    slot->osdp3_phase == OSDP_ACU_SC_ESTABLISHED;
                 if (acu->timeout_cb != NULL) {
                     const osdp_acu_timeout_event_t event = {
                         .pd_address = addr,
@@ -579,9 +581,8 @@ osdp_status_t osdp_acu_send_command(osdp_acu_t    *acu,
         frame.has_scb    = true;
         frame.scb_length = OSDP_SCB_MIN_LEN;
         frame.scb_type   = OSDP_SCS_27;
-        br = osdp3_wrap_frame(&acu->osdp3_crypto, &slot->osdp3_session,
-                                 &frame, acu->tx_buf, sizeof(acu->tx_buf),
-                                 &written);
+        br = osdp_acu_internal_wrap_osdp3_command(acu, slot, &frame,
+                                                &written);
     } else if (slot->sc_phase == OSDP_ACU_SC_ESTABLISHED) {
         frame.has_scb     = true;
         frame.scb_length  = OSDP_SCB_MIN_LEN;
@@ -599,6 +600,9 @@ osdp_status_t osdp_acu_send_command(osdp_acu_t    *acu,
     const int tx = acu->transport.write(acu->transport.user,
                                         acu->tx_buf, written);
     if (tx < 0 || (size_t)tx != written) {
+        /* Some of the frame may be on the wire, so under OSDP 3 its nonce
+         * counts as used and only the same frame may follow. */
+        slot->osdp3_resend_due = slot->osdp3_phase == OSDP_ACU_SC_ESTABLISHED;
         return OSDP_ERR_NOT_SUPPORTED;  /* short write — TX layer issue */
     }
 

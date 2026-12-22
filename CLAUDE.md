@@ -907,6 +907,20 @@ that differ from OSDP 2:
     pairing hook, so a gap never consumes a fragment.
   - After `osdp_BUSY` the resend is **not** byte-identical, unlike OSDP 2: the
     PD verified the command before declining it, so both counters moved.
+- **A resend after a timeout repeats the lost frame byte for byte; it is never
+  re-encrypted.** Wrapping advanced the counter to N+1. The PD is still at N if
+  the command was lost, and has spent N+1 on its reply if the reply was, so
+  encrypting the resend at N+1 is either unreadable or a **GCM nonce reused for
+  a second message**. `acu_osdp3.c::osdp_acu_internal_wrap_osdp3_command` wraps
+  at N again and compares the GCM tag with the one it sent
+  (`slot->osdp3_sent_tag`), which avoids keeping a whole frame per PD.
+  - A *different* command after a timeout ends the session with nothing sent,
+    since no counter value is known to be safe for it.
+  - A failed or short transport write counts as a timeout here: some of the
+    frame may have gone out.
+  - One case still costs the session: a lost `osdp_BUSY`. The PD has moved on
+    from N and does not cache BUSY, so the repeat fails its tag check and the
+    session ends at the offline timeout.
 - **A slot runs one channel version at a time.** Starting a handshake on
   either idles the other's phase, which is what lets
   `acu.c::end_secure_channel` attribute a NAK to the right one.

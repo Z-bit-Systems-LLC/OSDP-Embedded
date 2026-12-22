@@ -276,6 +276,12 @@ typedef struct osdp_acu_pd_slot {
     uint8_t               osdp3_rnd_b[OSDP3_RND_LEN];
     uint8_t               osdp3_cuid [OSDP3_CUID_LEN];
     osdp3_session_t    osdp3_session;
+
+    /* The last command sent under OSDP 3 went unanswered, so the next one has
+     * to be that same frame again. Its GCM tag identifies it: under one key
+     * and nonce, an equal tag means an equal frame. */
+    bool                  osdp3_resend_due;
+    uint8_t               osdp3_sent_tag[OSDP3_TAG_LEN];
 } osdp_acu_pd_slot_t;
 
 /* ---- Reply / timeout events --------------------------------------------*/
@@ -509,12 +515,20 @@ osdp_status_t osdp_acu_register_pd(osdp_acu_t *acu,
  * after a session-lost event), the command is sent without an SCB,
  * matching the original phase 4 behaviour.
  *
+ * After a timeout, resend by calling this again with the same command. In an
+ * established OSDP 3 session it has to be the same command: a lost frame can
+ * only be repeated byte for byte, because the PD may or may not have used the
+ * next counter value for its reply. A different command ends the session
+ * instead: nothing is sent, SESSION_LOST fires, and the call returns
+ * OSDP_ERR_NOT_SUPPORTED. Re-handshake, then send it.
+ *
  * Returns:
  *   OSDP_OK           — frame transmitted, awaiting reply.
  *   OSDP_ERR_INVALID_ARG  — pd_address not registered.
  *   OSDP_ERR_NOT_SUPPORTED — slot already has an outstanding reply
  *                            (caller must wait for it to land or time
- *                            out before issuing the next command). */
+ *                            out before issuing the next command), or an
+ *                            OSDP 3 session ended as described above. */
 osdp_status_t osdp_acu_send_command(osdp_acu_t    *acu,
                                     uint8_t        pd_address,
                                     uint8_t        cmd_code,

@@ -52,6 +52,7 @@ typedef struct wire {
     size_t   p2a_off;
     uint32_t now_ms;
     bool     pd_busy;   /* the PD's application declines the next command */
+    bool     acu_write_fails;   /* the ACU's next write is refused */
 } wire_t;
 
 static int read_from(uint8_t *src, size_t *len, size_t *off,
@@ -85,6 +86,10 @@ static int acu_read(void *user, uint8_t *buf, size_t cap)
 static int acu_write(void *user, const uint8_t *buf, size_t len)
 {
     wire_t *w = (wire_t *)user;
+    if (w->acu_write_fails) {
+        w->acu_write_fails = false;
+        return -1;
+    }
     return write_to(w->a2p, &w->a2p_len, buf, len);
 }
 static int pd_read(void *user, uint8_t *buf, size_t cap)
@@ -187,12 +192,19 @@ static const uint8_t kCUID[OSDP3_CUID_LEN] = {
     0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
 };
 
+static void on_timeout(void *user, const osdp_acu_timeout_event_t *e)
+{
+    (void)e;
+    (*(unsigned int *)user)++;
+}
+
 typedef struct rig {
     wire_t             wire;
     osdp_pd_t          pd;
     osdp_acu_t         acu;
     osdp_acu_pd_slot_t acu_slots[1];
     reply_capture_t    reply;
+    unsigned int       timeouts;
     sc_event_capture_t sc_event;
 } rig_t;
 
@@ -220,6 +232,7 @@ static void rig_init(rig_t *r)
                   sizeof(r->acu_slots) / sizeof(r->acu_slots[0]));
     osdp_acu_set_transport       (&r->acu, &acu_t);
     osdp_acu_set_reply_handler   (&r->acu, on_reply,    &r->reply);
+    osdp_acu_set_timeout_handler (&r->acu, on_timeout,  &r->timeouts);
     osdp_acu_set_sc_event_handler(&r->acu, on_sc_event, &r->sc_event);
     osdp_acu_set_osdp3_crypto      (&r->acu, osdp3_test_crypto());
     TEST_ASSERT_EQUAL(OSDP_OK, osdp_acu_register_pd(&r->acu, 0, PD_ADDRESS));
@@ -441,6 +454,157 @@ static void test_busy_keeps_the_session_and_the_resend_completes(void)
                              r.acu_slots[0].osdp3_session.counter);
 }
 
+/* ---- Lost frames --------------------------------------------------------
+ *
+ * Both directions draw their GCM nonce from one counter, so a resend has to
+ * repeat the lost frame byte for byte. Encrypting it afresh would use the next
+ * counter value, which the PD does not expect if it never saw the command, and
+ * has already spent on its reply if it did. */
+
+static void time_out(rig_t *r)
+{
+    const unsigned int before = r->timeouts;
+    r->wire.now_ms += OSDP_ACU_REPLY_TIMEOUT_MS + 1U;
+    osdp_acu_tick(&r->acu);
+    TEST_ASSERT_EQUAL(before + 1U, r->timeouts);
+}
+
+static void rig_established(rig_t *r)
+{
+    rig_init(r);
+    run_handshake(r);
+    r->sc_event.call_count = 0;
+}
+
+static void expect_pdid_in_the_same_session(rig_t *r)
+{
+    TEST_ASSERT_EQUAL(1U, r->reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r->reply.last.reply_code);
+    TEST_ASSERT_EQUAL(0U, r->sc_event.call_count);
+    TEST_ASSERT_TRUE(osdp_pd_osdp3_established(&r->pd));
+    TEST_ASSERT_EQUAL_UINT32(r->pd.osdp3.session.counter,
+                             r->acu_slots[0].osdp3_session.counter);
+}
+
+static void test_command_lost_on_the_wire_is_recovered_by_a_resend(void)
+{
+    rig_t r;
+    rig_established(&r);
+
+    const size_t first = r.wire.a2p_len;
+    send_id(&r);
+    const size_t len = r.wire.a2p_len - first;
+    r.wire.a2p_off = r.wire.a2p_len;   /* the PD never sees it */
+    time_out(&r);
+
+    send_id(&r);
+    TEST_ASSERT_EQUAL_size_t(first + 2U * len, r.wire.a2p_len);
+    TEST_ASSERT_EQUAL_MEMORY(&r.wire.a2p[first], &r.wire.a2p[first + len], len);
+    cycle(&r, 2);
+    expect_pdid_in_the_same_session(&r);
+}
+
+static void test_reply_lost_on_the_wire_is_recovered_by_a_resend(void)
+{
+    rig_t r;
+    rig_established(&r);
+
+    const size_t first = r.wire.a2p_len;
+    send_id(&r);
+    const size_t len = r.wire.a2p_len - first;
+    osdp_pd_tick(&r.pd);
+    r.wire.p2a_off = r.wire.p2a_len;   /* the ACU never sees the answer */
+    time_out(&r);
+
+    send_id(&r);
+    TEST_ASSERT_EQUAL_MEMORY(&r.wire.a2p[first], &r.wire.a2p[first + len], len);
+    cycle(&r, 2);
+    expect_pdid_in_the_same_session(&r);
+}
+
+/* More than one timeout in a row: the resend is itself resendable. */
+static void test_repeated_loss_is_recovered(void)
+{
+    rig_t r;
+    rig_established(&r);
+    for (int i = 0; i < 3; i++) {
+        send_id(&r);
+        r.wire.a2p_off = r.wire.a2p_len;
+        time_out(&r);
+    }
+    send_id(&r);
+    cycle(&r, 2);
+    expect_pdid_in_the_same_session(&r);
+}
+
+/* A different command cannot take the lost one's place. Under the same counter
+ * value it would reuse the nonce; under the next, it might reuse the PD's. The
+ * session ends and nothing goes out. */
+static void test_different_command_after_a_timeout_ends_the_session(void)
+{
+    rig_t r;
+    rig_established(&r);
+    send_id(&r);
+    r.wire.a2p_off = r.wire.a2p_len;
+    time_out(&r);
+
+    const size_t sent = r.wire.a2p_len;
+    TEST_ASSERT_NOT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r.acu, PD_ADDRESS, OSDP_CMD_POLL, NULL, 0));
+    TEST_ASSERT_EQUAL_size_t(sent, r.wire.a2p_len);
+    TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
+
+    /* And it recovers with a new handshake. */
+    r.sc_event.call_count = 0;
+    run_handshake(&r);
+    send_id(&r);
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r.reply.last.reply_code);
+}
+
+/* The caller cannot tell how much of a refused write reached the wire, so the
+ * command's nonce counts as used and the retry repeats the same frame. */
+static void test_failed_write_is_recovered_by_a_resend(void)
+{
+    static const uint8_t reply_type = 0x00;
+    rig_t r;
+    rig_established(&r);
+
+    r.wire.acu_write_fails = true;
+    TEST_ASSERT_NOT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r.acu, PD_ADDRESS, OSDP_CMD_ID,
+                              &reply_type, 1));
+    send_id(&r);
+    cycle(&r, 2);
+    expect_pdid_in_the_same_session(&r);
+}
+
+/* The one loss a resend cannot repair. The PD verified the command before
+ * declining it, so its counter has moved past the repeated frame, and it does
+ * not cache a BUSY to replay. The session ends at the offline timeout. */
+static void test_lost_busy_ends_the_session_at_the_offline_timeout(void)
+{
+    rig_t r;
+    rig_established(&r);
+    r.wire.pd_busy = true;
+    send_id(&r);
+    osdp_pd_tick(&r.pd);
+    r.wire.p2a_off = r.wire.p2a_len;
+    time_out(&r);
+
+    send_id(&r);
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL(0U, r.reply.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
+
+    r.wire.now_ms += OSDP_ACU_OFFLINE_TIMEOUT_MS + 1U;
+    osdp_acu_tick(&r.acu);
+    TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
+}
+
 /* A PD without OSDP 3 refuses the CHLNG. The ACU reports the failure at once,
  * and a stale OSDP 2 phase does not take the blame. */
 static void test_nak_to_chlng_fails_the_handshake(void)
@@ -474,5 +638,11 @@ int main(void)
     RUN_TEST(test_damaged_command_is_resent_after_a_new_handshake);
     RUN_TEST(test_busy_keeps_the_session_and_the_resend_completes);
     RUN_TEST(test_nak_to_chlng_fails_the_handshake);
+    RUN_TEST(test_command_lost_on_the_wire_is_recovered_by_a_resend);
+    RUN_TEST(test_reply_lost_on_the_wire_is_recovered_by_a_resend);
+    RUN_TEST(test_repeated_loss_is_recovered);
+    RUN_TEST(test_different_command_after_a_timeout_ends_the_session);
+    RUN_TEST(test_failed_write_is_recovered_by_a_resend);
+    RUN_TEST(test_lost_busy_ends_the_session_at_the_offline_timeout);
     return UNITY_END();
 }
