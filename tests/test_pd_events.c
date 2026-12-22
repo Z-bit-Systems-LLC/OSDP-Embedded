@@ -340,6 +340,31 @@ static void test_busy_is_not_cached_as_the_retransmit_reply(void)
     TEST_ASSERT_EQUAL_UINT(2, handler_calls);
 }
 
+/* BUSY is not cached, but it does answer a command, so that command's SQN is
+ * still the reference for the next one. The ACU may move on (spec 5.4's "new
+ * sequence number") but not skip. */
+static void test_busy_keeps_the_sequence_reference(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    osdp_frame_t reply;
+
+    setup(&pd, &m, &t);
+    next_status = OSDP_ERR_BUSY;
+    inject(&m, OSDP_CMD_POLL, NULL, 0, 1);
+    osdp_pd_tick(&pd);
+    decode_reply(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_BUSY, reply.code);
+
+    next_status    = OSDP_OK;
+    m.outgoing_len = 0;
+    inject(&m, OSDP_CMD_POLL, NULL, 0, 3);
+    osdp_pd_tick(&pd);
+    decode_reply(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNEXPECTED_SEQUENCE, reply.payload[0]);
+    TEST_ASSERT_EQUAL_UINT(1, handler_calls);
+}
+
 /* ---- Table 47 NAK mapping ----------------------------------------------*/
 
 /* Before this mapping, anything other than OSDP_OK / NOT_SUPPORTED was
@@ -834,12 +859,14 @@ static void test_gap_in_multipart_mfg_naks_and_allows_restart(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_RECORD_INVALID, reply.payload[0]);
     TEST_ASSERT_EQUAL_UINT(0, mfg_complete_calls);
 
-    /* Restart from scratch and the whole message goes through. */
+    /* Restart from scratch and the whole message goes through. The SQN carries
+     * on from the NAK'd command's 2: 3, then 1. */
     for (uint16_t off = 0; off < sizeof(whole); off += 10) {
         m.outgoing_len = 0;
         blen = build_mfg_fragment(body, sizeof(body), kMfgVendor,
                                   sizeof(whole), off, &whole[off], 10);
-        inject(&m, OSDP_CMD_MFG, body, blen, (uint8_t)(1 + (off / 10) % 3));
+        inject(&m, OSDP_CMD_MFG, body, blen,
+               (uint8_t)(1 + (2 + off / 10) % 3));
         osdp_pd_tick(&pd);
     }
     TEST_ASSERT_EQUAL_UINT(1, mfg_complete_calls);
@@ -999,6 +1026,7 @@ int main(void)
     /* osdp_BUSY */
     RUN_TEST(test_busy_reply_uses_sequence_zero);
     RUN_TEST(test_busy_is_not_cached_as_the_retransmit_reply);
+    RUN_TEST(test_busy_keeps_the_sequence_reference);
     /* Table 47 mapping */
     RUN_TEST(test_handler_status_maps_onto_table_47_naks);
     RUN_TEST(test_unrecognised_handler_status_still_drops_silently);

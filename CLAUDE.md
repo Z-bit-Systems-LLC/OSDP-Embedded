@@ -381,8 +381,12 @@ have to synthesize. Both the plaintext (`pd/src/pd.c`) and Secure Channel
   assigns the requested (0x00..0x7E) working address. Address / reply rules
   (spec 5.9 Note 2): the PD accepts frames sent to **either** its configured
   address **or** 0x7F, and a reply to a 0x7F-addressed command goes out at
-  0x7F | reply-flag = **0xFF** (not the PD's own address). `build_reply` in
-  `pd/src/pd.c` implements this by mirroring the inbound `cmd->address`.
+  0x7F | reply-flag = **0xFF** (not the PD's own address). Every reply
+  builder implements this by mirroring the inbound `cmd->address`, the Secure
+  Channel handshake replies included. Table 1 says 0x7F works "just as if it
+  matched" the PD's own address, so nothing else may tell the two apart:
+  `pd/src/pd.c::addressed_to_pd` is the one address test, and both addresses
+  share one sequence.
 - **`osdp_FILETRANSFER`** — handled entirely by the core: it never reaches
   `cmd_cb`. The library decodes each fragment, enforces the offset invariants,
   tracks the running position, and builds every mandated `osdp_FTSTAT` reply.
@@ -633,6 +637,23 @@ that aren't explicit in the spec:
   of a retransmit. Byte-identical bytes = retransmit (per spec 5.9);
   same SQN with different bytes = a new command and must process
   fresh. Implemented in `pd/src/pd.c::is_retransmit`.
+- **An out-of-sequence command is refused `osdp_NAK 0x04`, on every
+  channel.** In sequence means SQN 0, the last SQN (see the previous rule),
+  or the next one in the 1→2→3→1 cycle; with no reference (start-up, the
+  offline transition, an address change) anything is accepted. The rule is
+  `pd/src/pd.c::osdp_pd_internal_sequence_unexpected`; each path calls it
+  itself because its place differs. In the clear it follows the NAK 0x06
+  policy. For SCS_11/13 it precedes the handshake handlers. For SCS_15/17 it
+  follows MAC verification, and the NAK goes out inside the session.
+  - **The MAC chain does not make this redundant.** A command's MAC chains
+    from the PD's last *reply*, so when an ACU gives up on a command the PD
+    never received, its next one still verifies.
+  - **The refused SQN becomes the new reference.** Holding the old one would
+    let an ACU that keeps counting land back on the last accepted SQN, where
+    an identical POLL would be answered from the cache with a stale reply.
+  - **A frame that fails its MAC or its check characters never moves the
+    reference**, or one bad frame would get the next good command refused.
+    `osdp_BUSY` does move it: it clears the retransmit cache only.
 - **KEYSET rotates the SCBK in place; the current SC session keeps
   running.** When a well-formed `osdp_KEYSET` (key_type=SCBK,
   key_length=16) is accepted by the application handler, the PD-side
@@ -667,9 +688,9 @@ that aren't explicit in the spec:
   / §5). To make this possible `osdp_frame_decode` surfaces the frame
   identity (address / reply / sequence / integrity) *before* the integrity
   check; on `OSDP_ERR_BAD_CRC` / `_BAD_CHECKSUM` those fields are valid while
-  the rest of `*out` is not. Bad-check frames for another address,
-  broadcast/config traffic, and non-integrity decode errors stay silent.
-  Implemented in `pd/src/pd.c::osdp_pd_tick`.
+  the rest of `*out` is not. Bad-check frames for another address and
+  non-integrity decode errors stay silent; one sent to 0x7F is NAK'd like one
+  sent to the PD's own address. Implemented in `pd/src/pd.c::osdp_pd_tick`.
 - **ACU session-loss conditions** (any one terminates the SC session,
   fires `OSDP_ACU_SC_EVENT_SESSION_LOST` or `_HANDSHAKE_FAILED`, and
   resets the slot to IDLE; the application can re-handshake at will):

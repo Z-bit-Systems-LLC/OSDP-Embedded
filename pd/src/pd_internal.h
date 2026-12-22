@@ -108,8 +108,28 @@ osdp_status_t osdp_pd_internal_build_reply(osdp_pd_t             *pd,
  * inline replies (built into the bound TX buffer), operational SCS_15..18
  * traffic dispatches into the existing application handler with
  * plaintext (in subsequent commits). Returns the byte count written
- * into the bound TX buffer, or 0 if no reply should be transmitted. */
+ * into the bound TX buffer, or 0 if no reply should be transmitted.
+ * Clears *authentic when the frame's MAC did not verify, and otherwise
+ * leaves it alone. */
 size_t osdp_pd_internal_handle_sc_into_tx(osdp_pd_t          *pd,
+                                          const osdp_frame_t *cmd,
+                                          bool               *authentic);
+
+/* True when `cmd` is out of sequence (spec 5.9 Table 2) and must be answered
+ * osdp_NAK 0x04 without being acted on. In sequence means one of:
+ *
+ *   - SQN 0, the ACU's restart, always accepted;
+ *   - the SQN after the last command's, in the 1->2->3->1 cycle;
+ *   - the last command's own SQN. A byte-identical frame was already replayed
+ *     as a retransmit before this runs, so what is left is a different command
+ *     on a reused SQN, which OSDP.Net's ACUConsole sends while recovering from
+ *     an error.
+ *
+ * With no reference (start-up, the offline transition, an address change)
+ * every SQN is accepted. Each path calls this itself, because where it belongs
+ * differs: in the clear after the NAK 0x06 policy, under Secure Channel only
+ * once the MAC has verified. Defined in pd.c. */
+bool osdp_pd_internal_sequence_unexpected(const osdp_pd_t    *pd,
                                           const osdp_frame_t *cmd);
 
 /* True for the commands the PD decodes and acts on by itself — osdp_LED

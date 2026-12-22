@@ -253,11 +253,12 @@ initializes the inbound stream decoder. Call it first, before any other
 PD function. Everything optional (Secure Channel, LED/buzzer observation)
 stays dormant until you opt in.
 
-The PD answers its own `address` **and** the broadcast address `0x7F`. It
-ignores frames addressed elsewhere and frames flowing the wrong direction
-(replies). `osdp_pd_t` is a plain value type — place it in static storage,
-on the stack, or inside a larger device struct; multiple independent PDs
-in one binary are fine, on separate lines or
+The PD answers its own `address` **and** the broadcast address `0x7F`, and
+treats the two alike (spec 5.9 Table 1), except that a reply to `0x7F` goes out
+at `0xFF`. It ignores frames addressed elsewhere and frames flowing the wrong
+direction (replies). `osdp_pd_t` is a plain value type — place it in static
+storage, on the stack, or inside a larger device struct; multiple independent
+PDs in one binary are fine, on separate lines or
 [sharing one](#several-pds-on-one-line).
 
 ---
@@ -318,7 +319,7 @@ Binds the callback the PD invokes for each accepted command. Pass
 PD validates each inbound frame (CRC/checksum, address, length, and —
 under Secure Channel — the MAC and decryption) *before* calling you, so
 the handler only ever sees clean, plaintext commands. A frame that fails
-its CRC/checksum but is addressed to this PD is answered `NAK 0x01`
+its CRC/checksum but is addressed to this PD (or `0x7F`) is answered `NAK 0x01`
 (`OSDP_NAK_BAD_CHECK`) automatically — the ACU retransmits with the same
 sequence number — while bad-check frames for other addresses are dropped
 silently:
@@ -444,6 +445,14 @@ previously accepted command replays the cached reply *without*
 re-invoking your handler. (SQN-only matching is insufficient because OSDP
 cycles 1→2→3→1.) So your handler is effectively "called once per
 genuinely new command" — side effects won't double-fire on a retransmit.
+
+A command that arrives out of sequence is answered `NAK 0x04`
+(`OSDP_NAK_UNEXPECTED_SEQUENCE`) and never reaches your handler. In sequence
+means SQN 0 (the ACU restarting), the last command's SQN, or the next one after
+it. The usual cause of a gap is a command the PD never received: the ACU gave up
+on it and moved on. The PD then carries on from the refused SQN, so an ACU that
+keeps counting loses one command and an ACU that restarts at SQN 0 is accepted
+at once. At start-up, and after going offline, the PD accepts any SQN.
 
 ---
 
@@ -1520,7 +1529,7 @@ with `osdp_frame_build`, and decode what comes out with the stream decoder
 | `OSDP_NAK_BAD_CHECK`           | 0x01  | Bad checksum/CRC                       |
 | `OSDP_NAK_CMD_LENGTH`          | 0x02  | Bad command length                     |
 | `OSDP_NAK_UNKNOWN_CMD`         | 0x03  | Unknown command code (the default NAK) |
-| `OSDP_NAK_UNEXPECTED_SEQUENCE` | 0x04  | Unexpected sequence number             |
+| `OSDP_NAK_UNEXPECTED_SEQUENCE` | 0x04  | Command out of sequence (sent for you) |
 | `OSDP_NAK_UNSUPPORTED_SCB`     | 0x05  | SCB unsupported (SC not configured)    |
 | `OSDP_NAK_ENCRYPTION_REQUIRED` | 0x06  | Encryption required                    |
 | `OSDP_NAK_RECORD_INVALID`      | 0x09  | Bad record (e.g. malformed KEYSET)     |

@@ -645,32 +645,249 @@ static void test_no_clock_callback_means_online_after_first_reply_forever(void)
     TEST_ASSERT_TRUE(osdp_pd_is_online(&pd));
 }
 
-static void test_retransmit_after_other_seq_does_not_replay(void)
-{
-    /* Once a command at SQN=2 has been processed, a retransmit at SQN=1
-     * (the previous one) should be treated as fresh — only the most
-     * recent SQN is cached. (Spec 5.9 supports this: the ACU only ever
-     * repeats the immediately-previous SQN.) */
-    mock_transport_t m;
-    osdp_pd_transport_t t;
-    mock_init(&m, &t);
-    osdp_pd_t pd;
-    osdp_pd_init(&pd, 0x05);
-    osdp_pd_set_transport(&pd, &t);
-    counting_handler_t counter = {0};
-    osdp_pd_set_command_handler(&pd, counting_cb, &counter);
+/* ---- Out-of-sequence commands (spec 5.9 Table 2, Table 47 0x04) --------- */
 
-    inject_command(&m, 0x05, OSDP_CMD_POLL, NULL, 0,
-                   OSDP_INTEGRITY_CRC, 1);
-    inject_command(&m, 0x05, OSDP_CMD_POLL, NULL, 0,
-                   OSDP_INTEGRITY_CRC, 2);
-    /* "Stale" retransmit of SQN=1 — should be processed fresh, since
-     * our cache is now SQN=2. */
-    inject_command(&m, 0x05, OSDP_CMD_POLL, NULL, 0,
+static void setup_counting(osdp_pd_t *pd, mock_transport_t *m,
+                           osdp_pd_transport_t *t, counting_handler_t *counter)
+{
+    mock_init(m, t);
+    osdp_pd_init(pd, 0x05);
+    osdp_pd_set_transport(pd, t);
+    (void)memset(counter, 0, sizeof(*counter));
+    osdp_pd_set_command_handler(pd, counting_cb, counter);
+}
+
+/* Send one POLL to `addr` at `seq` and decode the PD's reply to it. */
+static void poll_at(osdp_pd_t *pd, mock_transport_t *m, uint8_t addr,
+                    uint8_t seq, osdp_frame_t *reply)
+{
+    m->outgoing_len = 0;
+    inject_command(m, addr, OSDP_CMD_POLL, NULL, 0, OSDP_INTEGRITY_CRC, seq);
+    osdp_pd_tick(pd);
+    decode_first_outgoing(m, reply);
+}
+
+static void assert_sequence_nak(const osdp_frame_t *reply, uint8_t seq)
+{
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply->code);
+    TEST_ASSERT_EQUAL_size_t(1, reply->payload_len);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNEXPECTED_SEQUENCE, reply->payload[0]);
+    /* Echoes the command's SQN, so the ACU can match it to the command. */
+    TEST_ASSERT_EQUAL_UINT8(seq, reply->sequence);
+}
+
+/* Every last-SQN / next-SQN pair, so the 1->2->3->1 wrap and the step out of 0
+ * are covered along with the gaps. Only commands in sequence may reach the
+ * handler. */
+static void test_every_sequence_step_is_accepted_or_refused(void)
+{
+    for (uint8_t last = 0; last <= 3; last++) {
+        for (uint8_t seq = 0; seq <= 3; seq++) {
+            osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+            counting_handler_t counter;
+            osdp_frame_t reply;
+            setup_counting(&pd, &m, &t, &counter);
+
+            poll_at(&pd, &m, 0x05, last, &reply);
+            TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+
+            const uint8_t next     = (last >= 3) ? 1 : (uint8_t)(last + 1);
+            const bool    expected = (seq == 0 || seq == last || seq == next);
+
+            poll_at(&pd, &m, 0x05, seq, &reply);
+            if (expected) {
+                TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+            } else {
+                assert_sequence_nak(&reply, seq);
+                TEST_ASSERT_EQUAL_UINT(1, counter.call_count);
+            }
+        }
+    }
+}
+
+/* A different command on the SQN just used is processed, not refused: an ACU
+ * recovering from an error can reuse one. */
+static void test_reused_sequence_with_a_new_command_is_processed(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+
+    static const uint8_t buz[] = { 0, 2, 1, 1, 3 };
+    m.outgoing_len = 0;
+    inject_command(&m, 0x05, OSDP_CMD_BUZ, buz, sizeof(buz),
                    OSDP_INTEGRITY_CRC, 1);
     osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    TEST_ASSERT_EQUAL_UINT(2, counter.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_BUZ, counter.last_code);
+}
 
+/* An ACU that gave up on a lost command and carries on counting loses exactly
+ * one command. The last POLL here is byte-identical to the first, so replaying
+ * the first one's cached reply would also look like an ACK; the handler count
+ * is what shows it was really processed. */
+static void test_acu_that_keeps_counting_resyncs_after_one_nak(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    TEST_ASSERT_EQUAL_UINT(1, counter.call_count);
+
+    poll_at(&pd, &m, 0x05, 3, &reply);   /* SQN 2 never arrived */
+    assert_sequence_nak(&reply, 3);
+    TEST_ASSERT_EQUAL_UINT(1, counter.call_count);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    TEST_ASSERT_EQUAL_UINT(2, counter.call_count);
+}
+
+/* An ACU that answers NAK 0x04 by restarting at SQN 0 is accepted at once. */
+static void test_sequence_zero_recovers_from_a_refused_command(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    poll_at(&pd, &m, 0x05, 3, &reply);
+    assert_sequence_nak(&reply, 3);
+
+    poll_at(&pd, &m, 0x05, 0, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
     TEST_ASSERT_EQUAL_UINT(3, counter.call_count);
+}
+
+/* If the NAK itself is lost the ACU repeats the command, and gets the NAK
+ * again: the repeat must not slip through as a reused SQN. */
+static void test_retransmit_of_a_refused_command_is_refused_again(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    poll_at(&pd, &m, 0x05, 3, &reply);
+    poll_at(&pd, &m, 0x05, 3, &reply);
+    assert_sequence_nak(&reply, 3);
+    TEST_ASSERT_EQUAL_UINT(1, counter.call_count);
+}
+
+/* A frame that failed its check characters may have a damaged SQN, so it must
+ * not become the reference. */
+static void test_bad_check_frame_does_not_move_the_sequence(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+
+    m.outgoing_len = 0;
+    inject_command(&m, 0x05, OSDP_CMD_POLL, NULL, 0, OSDP_INTEGRITY_CRC, 3);
+    m.incoming[m.incoming_len - 1] ^= 0xFF;
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, reply.payload[0]);
+
+    poll_at(&pd, &m, 0x05, 2, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+}
+
+/* After an outage there is no reference, so the ACU may resume on any SQN. */
+static void test_offline_forgets_the_sequence_reference(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    m.now_ms = 1000;
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    m.now_ms += OSDP_PD_OFFLINE_TIMEOUT_MS + 1;
+    osdp_pd_tick(&pd);
+
+    poll_at(&pd, &m, 0x05, 3, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+}
+
+/* ---- 0x7F behaves as the PD's own address (spec 5.9 Table 1, ADDR) ------ */
+
+/* One PD, one sequence: a gap is a gap whichever of its two addresses the
+ * commands use, and each reply goes back to the address it came in on. */
+static void test_config_address_shares_the_sequence(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, OSDP_CONFIG_ADDR, 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    TEST_ASSERT_EQUAL_UINT8(OSDP_CONFIG_ADDR, reply.address);
+
+    poll_at(&pd, &m, OSDP_CONFIG_ADDR, 3, &reply);
+    assert_sequence_nak(&reply, 3);
+    TEST_ASSERT_EQUAL_UINT8(OSDP_CONFIG_ADDR, reply.address);
+
+    poll_at(&pd, &m, 0x05, 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    TEST_ASSERT_EQUAL_UINT8(0x05, reply.address);
+
+    poll_at(&pd, &m, OSDP_CONFIG_ADDR, 3, &reply);
+    assert_sequence_nak(&reply, 3);
+    TEST_ASSERT_EQUAL_UINT(2, counter.call_count);
+}
+
+static void test_config_address_retransmit_is_replayed(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    poll_at(&pd, &m, OSDP_CONFIG_ADDR, 1, &reply);
+    poll_at(&pd, &m, OSDP_CONFIG_ADDR, 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    TEST_ASSERT_EQUAL_UINT8(OSDP_CONFIG_ADDR, reply.address);
+    TEST_ASSERT_EQUAL_UINT(1, counter.call_count);
+}
+
+static void test_bad_check_naks_at_config_address_but_not_for_others(void)
+{
+    osdp_pd_t pd; mock_transport_t m; osdp_pd_transport_t t;
+    counting_handler_t counter;
+    osdp_frame_t reply;
+    setup_counting(&pd, &m, &t, &counter);
+
+    inject_command(&m, OSDP_CONFIG_ADDR, OSDP_CMD_POLL, NULL, 0,
+                   OSDP_INTEGRITY_CRC, 1);
+    m.incoming[m.incoming_len - 1] ^= 0xFF;
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_BAD_CHECK, reply.payload[0]);
+    TEST_ASSERT_EQUAL_UINT8(OSDP_CONFIG_ADDR, reply.address);
+    TEST_ASSERT_EQUAL_UINT8(1, reply.sequence);
+
+    m.outgoing_len = 0;
+    inject_command(&m, 0x07, OSDP_CMD_POLL, NULL, 0, OSDP_INTEGRITY_CRC, 1);
+    m.incoming[m.incoming_len - 1] ^= 0xFF;
+    osdp_pd_tick(&pd);
+    TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
 }
 
 static void test_reply_direction_frames_are_ignored(void)
@@ -1857,7 +2074,17 @@ int main(void)
     RUN_TEST(test_new_sequence_invokes_handler_again);
     RUN_TEST(test_sequence_zero_always_processes_fresh);
     RUN_TEST(test_retransmit_replays_nak_too);
-    RUN_TEST(test_retransmit_after_other_seq_does_not_replay);
+    /* Out-of-sequence commands, and 0x7F as the PD's own address */
+    RUN_TEST(test_every_sequence_step_is_accepted_or_refused);
+    RUN_TEST(test_reused_sequence_with_a_new_command_is_processed);
+    RUN_TEST(test_acu_that_keeps_counting_resyncs_after_one_nak);
+    RUN_TEST(test_sequence_zero_recovers_from_a_refused_command);
+    RUN_TEST(test_retransmit_of_a_refused_command_is_refused_again);
+    RUN_TEST(test_bad_check_frame_does_not_move_the_sequence);
+    RUN_TEST(test_offline_forgets_the_sequence_reference);
+    RUN_TEST(test_config_address_shares_the_sequence);
+    RUN_TEST(test_config_address_retransmit_is_replayed);
+    RUN_TEST(test_bad_check_naks_at_config_address_but_not_for_others);
     /* Online/offline tracking */
     RUN_TEST(test_freshly_initialized_pd_is_offline);
     RUN_TEST(test_first_reply_transitions_pd_to_online);
