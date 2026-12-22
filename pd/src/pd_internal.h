@@ -109,8 +109,8 @@ osdp_status_t osdp_pd_internal_build_reply(osdp_pd_t             *pd,
  * traffic dispatches into the existing application handler with
  * plaintext (in subsequent commits). Returns the byte count written
  * into the bound TX buffer, or 0 if no reply should be transmitted.
- * Clears *authentic when the frame's MAC did not verify, and otherwise
- * leaves it alone. */
+ * Clears *authentic when the frame's MAC did not verify, which the caller
+ * answers by ending the session, and otherwise leaves it alone. */
 size_t osdp_pd_internal_handle_sc_into_tx(osdp_pd_t          *pd,
                                           const osdp_frame_t *cmd,
                                           bool               *authentic);

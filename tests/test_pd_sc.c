@@ -679,12 +679,11 @@ static void test_scs_15_unknown_command_yields_scs_18_nak(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNKNOWN_CMD, plain[0]);
 }
 
-static void test_scs_15_with_tampered_mac_drops_silently(void)
+/* Spec D.6: "If the PD identifies an issue with a session it should reset the
+ * session by issuing an unencrypted NAK error code 0x06 on SQN zero." A command
+ * whose MAC does not verify is such an issue. */
+static void test_scs_15_with_tampered_mac_naks_on_sqn_zero_and_ends_session(void)
 {
-    /* Per spec D.6, MAC mismatch on inbound frames is recovered by
-     * the ACU re-issuing — the PD shouldn't talk back with a wrong-
-     * chain MAC. Verify: corrupt the inbound MAC byte; PD writes no
-     * outgoing bytes. */
     mock_transport_t m;
     osdp_pd_transport_t t;
     osdp_pd_t pd;
@@ -723,7 +722,21 @@ static void test_scs_15_with_tampered_mac_drops_silently(void)
     (void)memcpy(m.incoming, cmd_wire, cmd_wire_len);
     m.incoming_len = cmd_wire_len;
     osdp_pd_tick(&pd);
-    TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
+
+    osdp_frame_t reply;
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_TRUE(reply.reply);
+    TEST_ASSERT_FALSE(reply.has_scb);
+    TEST_ASSERT_EQUAL_UINT8(0, reply.sequence);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_size_t(1, reply.payload_len);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_ENCRYPTION_REQUIRED, reply.payload[0]);
+    TEST_ASSERT_FALSE(osdp_pd_sc_established(&pd));
+
+    /* The ACU recovers with a fresh handshake. */
+    mock_reset_incoming(&m);
+    m.outgoing_len = 0;
+    perform_handshake(&pd, &m, /*selector*/ 1, &acu);
 }
 
 /* ---- Link-level errors during Secure Channel (spec D.6) -----------------
@@ -2037,9 +2050,10 @@ static void test_skipped_sequence_under_sc_naks_inside_the_session(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
 }
 
-/* A frame that fails its MAC proves nothing about where the ACU is, so it must
- * not make the ACU's next genuine command look out of sequence. */
-static void test_unauthenticated_frame_does_not_move_the_sequence(void)
+/* A frame that fails its MAC proves nothing about where the ACU is. It is
+ * refused for that, not for its SQN, and the sequence is forgotten with the
+ * session: the ACU's next command is accepted on whatever SQN it uses. */
+static void test_unauthenticated_frame_forgets_the_sequence(void)
 {
     mock_transport_t m;
     osdp_pd_transport_t t;
@@ -2049,16 +2063,18 @@ static void test_unauthenticated_frame_does_not_move_the_sequence(void)
 
     osdp_sc_session_t acu;
     osdp_frame_t      reply;
-    uint8_t           plain[16];
     perform_handshake(&pd, &m, /*selector*/ 1, &acu);   /* SQN 1, 2 */
 
-    osdp_sc_session_t forger = acu;
-    send_sc_poll(&pd, &m, &forger, 0x05, 1, true);
-    TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
+    send_sc_poll(&pd, &m, &acu, 0x05, 1, true);         /* 3 would be next */
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_ENCRYPTION_REQUIRED, reply.payload[0]);
 
-    send_sc_poll(&pd, &m, &acu, 0x05, 3, false);
-    (void)receive_sc_reply(&m, &acu, &reply, plain);
-    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    m.outgoing_len = 0;
+    inject_plaintext_command(&m, OSDP_CMD_ID, NULL, 0, 1);
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, reply.code);
 }
 
 /* A handshake frame out of sequence is refused before it touches the session.
@@ -2349,7 +2365,7 @@ int main(void)
     RUN_TEST(test_scs_15_round_trip_yields_scs_16_ack);
     RUN_TEST(test_scs_17_encrypted_round_trip);
     RUN_TEST(test_scs_15_unknown_command_yields_scs_18_nak);
-    RUN_TEST(test_scs_15_with_tampered_mac_drops_silently);
+    RUN_TEST(test_scs_15_with_tampered_mac_naks_on_sqn_zero_and_ends_session);
     RUN_TEST(test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session);
     RUN_TEST(test_bad_crc_mid_handshake_naks_on_command_sqn_and_keeps_handshake);
     /* Regression: same-SQN-different-bytes must process fresh. */
@@ -2381,7 +2397,7 @@ int main(void)
     RUN_TEST(test_cleartext_restricted_before_sc_naks_encryption_required);
     /* Out-of-sequence commands, and 0x7F as the PD's own address. */
     RUN_TEST(test_skipped_sequence_under_sc_naks_inside_the_session);
-    RUN_TEST(test_unauthenticated_frame_does_not_move_the_sequence);
+    RUN_TEST(test_unauthenticated_frame_forgets_the_sequence);
     RUN_TEST(test_out_of_sequence_handshake_is_refused);
     RUN_TEST(test_secure_session_at_the_config_address);
     RUN_TEST(test_bad_crc_during_session_at_the_config_address);

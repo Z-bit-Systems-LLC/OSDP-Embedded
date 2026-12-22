@@ -1200,6 +1200,10 @@ bool sc_up = osdp_pd_sc_established(&pd);
 > out a reply timeout. A damaged `osdp_CHLNG` or `osdp_SCRYPT`, with no
 > session yet, is NAK'd on its own sequence number and the handshake in
 > progress is kept.
+>
+> So does a command that arrives intact but fails authentication (its MAC does
+> not verify). The PD answers an unencrypted `NAK 0x06` on sequence number 0,
+> as D.6 asks, and the ACU re-handshakes. Your handler never sees the command.
 
 ---
 

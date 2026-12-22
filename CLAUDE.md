@@ -652,8 +652,9 @@ that aren't explicit in the spec:
   - **The refused SQN becomes the new reference.** Holding the old one would
     let an ACU that keeps counting land back on the last accepted SQN, where
     an identical POLL would be answered from the cache with a stale reply.
-  - **A frame that fails its MAC or its check characters never moves the
+  - **A frame that fails its MAC or its check characters never becomes the
     reference**, or one bad frame would get the next good command refused.
+    When it ends a session, the reference is forgotten with it.
     `osdp_BUSY` does move it: it clears the retransmit cache only.
 - **KEYSET rotates the SCBK in place; the current SC session keeps
   running.** Three steps, in this order (`pd/src/pd_dispatch.c`):
@@ -700,8 +701,16 @@ that aren't explicit in the spec:
   ACU a reply timeout to learn the same thing), so the ACU re-handshakes
   before resending. Mid-handshake, with no session yet, it stays on the
   command's SQN and the handshake survives — a corrupted CHLNG/SCRYPT is
-  just resent. Implemented in `pd/src/pd.c::reject_bad_check`, called from
+  just resent. Implemented in `pd/src/pd.c::reject_untrusted`, called from
   `osdp_pd_tick`.
+- **A command whose MAC does not verify is answered `osdp_NAK 0x06` in the
+  clear on SQN 0, and the PD drops the session.** Spec D.6 asks for exactly
+  this when "the PD identifies an issue with a session". The PD used to stay
+  silent, but chains that are out of step stay that way however often the ACU
+  resends, so every command went unanswered until the 8 s offline timeout. The
+  same `reject_untrusted` does it, called from `process_frame`. Only a MAC
+  mismatch counts: a verified command that cannot be unwrapped for another
+  reason (say, too large for `rx_plain`) is still dropped in silence.
 - **The ACU resends after `osdp_NAK 0x01` or `osdp_BUSY` on the same
   SQN**, exactly as after a timeout (spec 7.1 / 5.8 for the NAK, 5.4 for
   BUSY): the PD never processed the command, so it is still the one
