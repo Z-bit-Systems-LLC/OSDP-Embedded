@@ -142,7 +142,7 @@ Identity and capabilities are process state: they persist across `pd_stop` /
 | `inject_keypad` | Queue a keypad press; surfaces as `osdp_KEYPAD`. |
 | `inject_local_status` | Queue a tamper/power change; surfaces as `osdp_LSTATR`. |
 | `clear_events` | Drop every queued event. Idempotent. |
-| `drop_next_n_replies` | Silently swallow the next N replies — exercises the ACU's offline detection. The inbound command is still logged. |
+| `drop_next_n_replies` | Lose the next N replies before they reach the wire, as a bad line would — exercises the ACU's retries and offline detection. The command is still carried out, and a retry gets its reply once the N have run out. `get_log` still shows the lost replies; `get_wire_trace` shows that they were not sent. |
 | `force_session_loss` | Tear down and rebuild the PD with the same parameters; the ACU should re-handshake. |
 
 Queued events are delivered in FIFO order. A queued event is only deliverable for a

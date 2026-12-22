@@ -106,7 +106,6 @@ fn rig() -> (Pd, Acu, Rc<RefCell<Captured>>, SharedStatus) {
             Arc::new(LogInner::new(32)),
             overrides::new_map(),
             events::new_queue(),
-            Arc::new(std::sync::atomic::AtomicU32::new(0)),
             ADDR,
         )
         .with_status(Arc::clone(&status)),
