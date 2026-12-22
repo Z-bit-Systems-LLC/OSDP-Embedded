@@ -348,8 +348,9 @@ mutate library-owned state and/or mandate a specific reply the app shouldn't
 have to synthesize. Both the plaintext (`pd/src/pd.c`) and Secure Channel
 (`pd/src/pd_sc.c`) dispatch paths intercept them identically.
 
-- **`osdp_KEYSET`** — flows to `cmd_cb` (the app ACKs it), then the core
-  applies the new SCBK in place. See the Secure Channel conventions below.
+- **`osdp_KEYSET`** — the core checks the key, `cmd_cb` decides, and the core
+  applies the new SCBK in place only if the reply is an ACK. See the Secure
+  Channel conventions below.
 - **`osdp_COMSET`** — handled entirely by the core: it never reaches
   `cmd_cb`. The library builds the mandated `osdp_COM` reply and switches
   `pd->address` for it (the state machine owns the address — it filters
@@ -655,16 +656,19 @@ that aren't explicit in the spec:
     reference**, or one bad frame would get the next good command refused.
     `osdp_BUSY` does move it: it clears the retransmit cache only.
 - **KEYSET rotates the SCBK in place; the current SC session keeps
-  running.** When a well-formed `osdp_KEYSET` (key_type=SCBK,
-  key_length=16) is accepted by the application handler, the PD-side
-  dispatch path applies the new key into `pd->sc.scbk` and ACKs.
+  running.** Three steps, in this order (`pd/src/pd_dispatch.c`):
+  1. The core checks the record. One it cannot use (header length mismatch,
+     key_type other than SCBK, key_length other than 16) is answered NAK 0x09
+     (`OSDP_NAK_RECORD_INVALID`) and never reaches `cmd_cb`, because that is
+     where an application persists the key.
+  2. `cmd_cb` decides.
+  3. The key goes into `pd->sc.scbk` **only if the reply is `osdp_ACK`**. Test
+     the reply code, not the dispatch outcome: a refusal is a `SEND` too, and
+     v0.1.28..v1.0.1 rotated the key on one, stranding the ACU on the old key.
+
   Session keys (`s_enc`, `s_mac1`, `s_mac2`, SQN counters) are
   intentionally left alone — the rotated key only matters for the
   *next* handshake, which the ACU initiates whenever it chooses.
-  Malformed KEYSET payloads (header length mismatch, unsupported
-  key_type) downgrade the wire reply from ACK to NAK 0x09
-  (`OSDP_NAK_RECORD_INVALID`) so the ACU sees the failure; the
-  stored SCBK is never overwritten on a bad write.
 - **Clear-text (USC) commands are refused once secure operation is
   expected.** During an *established* session (either key), ANY clear-text
   (non-SCB) command from the ACU tears the session down and is answered

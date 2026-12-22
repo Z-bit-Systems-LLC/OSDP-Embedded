@@ -221,9 +221,10 @@ osdp_status_t osdp_comset_build(const osdp_comset_cmd_t *in,
  * envelope generically; consumers MUST validate key_type / key_length
  * against what they're prepared to apply.
  *
- * The PD-side state machine in `osdp::pd` applies a well-formed
- * SCBK KEYSET inline (writes pd->sc.scbk, keeps the existing SC
- * session running) — the next handshake will use the rotated key.
+ * The PD-side state machine in `osdp::pd` refuses a key it cannot use
+ * before the command handler sees it, and applies the rest once the
+ * handler ACKs (writes pd->sc.scbk, keeps the existing SC session
+ * running) — the next handshake will use the rotated key.
  * ====================================================================== */
 
 #define OSDP_KEYSET_HEADER_BYTES 2U

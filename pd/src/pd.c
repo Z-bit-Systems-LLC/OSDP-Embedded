@@ -94,46 +94,6 @@ static osdp_status_t build_nak(osdp_pd_t          *pd,
     return build_reply(pd, cmd, &reply, out_len);
 }
 
-/* Apply an incoming KEYSET payload to the PD's SCBK. Called from
- * both the plaintext (pd.c) and SC (pd_sc.c) dispatch paths after
- * the application handler has ACK'd the command.
- *
- * Spec semantic: the new SCBK takes effect on the *next* handshake.
- * The existing SC session (session keys, SQN, etc.) keeps running —
- * the ACU initiates a fresh handshake when it wants to switch to
- * the rotated key. This matches how real PDs behave: KEYSET is an
- * out-of-band write to persistent storage; SC continues until
- * either side decides to re-handshake. */
-osdp_status_t osdp_pd_internal_apply_keyset(osdp_pd_t     *pd,
-                                            const uint8_t *payload,
-                                            size_t         payload_len)
-{
-    osdp_keyset_cmd_t parsed;
-    const osdp_status_t s = osdp_keyset_decode(payload, payload_len, &parsed);
-    if (s != OSDP_OK) {
-        return s;  /* malformed envelope → caller NAK's */
-    }
-    if (parsed.key_type != OSDP_KEYSET_KEY_TYPE_SCBK) {
-        /* v2.2 baseline defines only SCBK. A recognized command carrying
-         * an unusable record parameter is spec Table 47 error 0x09
-         * "Unable to process command record" — NOT 0x03, which the spec
-         * reserves for command codes the PD does not implement (and
-         * KEYSET *is* implemented). The caller maps this onto NAK 0x09. */
-        return OSDP_ERR_BAD_PAYLOAD;
-    }
-    if (parsed.key_length != OSDP_SC_KEY_LEN || parsed.key_data == NULL) {
-        /* Wrong key size is likewise an invalid record → NAK 0x09. */
-        return OSDP_ERR_BAD_PAYLOAD;
-    }
-
-    /* Overwrite the stored SCBK and mark it set. The crypto vtable,
-     * cuid, scbk_d, and the live session keys (s_enc / s_mac1 /
-     * s_mac2 / counters in pd->sc.session) are all left alone. */
-    (void)memcpy(pd->sc.scbk, parsed.key_data, OSDP_SC_KEY_LEN);
-    pd->sc.scbk_set = true;
-    return OSDP_OK;
-}
-
 /* Highest address a COMSET may assign (spec 6.13 Table 22: 0x00..0x7E).
  * 0x7F is the configuration/broadcast address (OSDP_CONFIG_ADDR): the PD
  * always responds to it, but it is never a valid COMSET assignment target,

@@ -1333,7 +1333,7 @@ static void test_keyset_unsupported_key_type_naks_0x09(void)
 
     /* key_type 0x02 (not SCBK), key_length 16, 16 bytes of key material.
      * The envelope is internally consistent, so the decoder accepts it;
-     * apply_keyset rejects the unsupported key_type. */
+     * the PD refuses the unsupported key_type. */
     uint8_t bad_type_payload[OSDP_KEYSET_HEADER_BYTES + OSDP_SC_KEY_LEN];
     bad_type_payload[0] = 0x02;
     bad_type_payload[1] = OSDP_SC_KEY_LEN;
@@ -2151,6 +2151,189 @@ static void test_bad_crc_during_session_at_the_config_address(void)
     TEST_ASSERT_FALSE(osdp_pd_sc_established(&pd));
 }
 
+/* ---- osdp_KEYSET that is refused ---------------------------------------
+ *
+ * The PD's key and the ACU's must change together or not at all: whenever the
+ * ACU hears anything but ACK, the PD keeps the key it had. */
+
+typedef struct {
+    osdp_status_t status;        /* what the handler returns for KEYSET     */
+    uint8_t       reply_code;    /* what it puts in the reply first; 0 = leave */
+    unsigned int  keyset_calls;
+} keyset_app_t;
+
+static osdp_status_t scripted_keyset_handler(void            *user,
+                                             uint8_t          cmd_code,
+                                             const uint8_t   *payload,
+                                             size_t           payload_len,
+                                             osdp_pd_reply_t *reply)
+{
+    static const uint8_t refused = OSDP_NAK_RECORD_INVALID;
+    keyset_app_t *app = (keyset_app_t *)user;
+    (void)payload; (void)payload_len;
+
+    if (cmd_code != OSDP_CMD_KEYSET) {
+        return OSDP_ERR_NOT_SUPPORTED;
+    }
+    app->keyset_calls++;
+    if (app->reply_code != 0) {
+        reply->code        = app->reply_code;
+        reply->payload     = &refused;
+        reply->payload_len = 1;
+    }
+    return app->status;
+}
+
+/* Lay out an osdp_KEYSET payload for a key of `key_len` bytes of 0xA7. */
+static size_t keyset_payload(uint8_t key_type, uint8_t key_len, uint8_t out[34])
+{
+    out[0] = key_type;
+    out[1] = key_len;
+    (void)memset(&out[OSDP_KEYSET_HEADER_BYTES], 0xA7, key_len);
+    return OSDP_KEYSET_HEADER_BYTES + (size_t)key_len;
+}
+
+/* Send one osdp_KEYSET inside a new session and return the NAK code that comes
+ * back, or 0 for an ACK. */
+static uint8_t keyset_under_sc(osdp_pd_t *pd, mock_transport_t *m,
+                               uint8_t key_type, uint8_t key_len)
+{
+    osdp_sc_session_t acu;
+    perform_handshake(pd, m, /*selector*/ 1, &acu);   /* SQN 1, 2 */
+
+    uint8_t      payload[34];
+    osdp_frame_t cmd;
+    (void)memset(&cmd, 0, sizeof(cmd));
+    cmd.address     = 0x05;
+    cmd.integrity   = OSDP_INTEGRITY_CRC;
+    cmd.sequence    = 3;
+    cmd.has_scb     = true;
+    cmd.scb_length  = OSDP_SCB_MIN_LEN;
+    cmd.scb_type    = OSDP_SCS_17;
+    cmd.code        = OSDP_CMD_KEYSET;
+    cmd.payload     = payload;
+    cmd.payload_len = keyset_payload(key_type, key_len, payload);
+
+    mock_reset_incoming(m);
+    m->outgoing_len = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_wrap_frame(sc_test_crypto_tiny_aes(), &acu, &cmd,
+                           m->incoming, sizeof(m->incoming),
+                           &m->incoming_len));
+    osdp_pd_tick(pd);
+
+    osdp_frame_t reply;
+    uint8_t      plain[16] = {0};
+    const size_t plain_len = receive_sc_reply(m, &acu, &reply, plain);
+    if (reply.code == OSDP_REPLY_ACK) {
+        return 0;
+    }
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_size_t(1, plain_len);
+    return plain[0];
+}
+
+static void test_keyset_the_application_refuses_keeps_the_key(void)
+{
+    static const struct {
+        osdp_status_t status;
+        uint8_t       reply_code;
+        uint8_t       expected_nak;
+    } cases[] = {
+        { OSDP_ERR_NOT_SUPPORTED, 0,              OSDP_NAK_UNKNOWN_CMD    },
+        { OSDP_ERR_INVALID_ARG,   0,              OSDP_NAK_RECORD_INVALID },
+        { OSDP_ERR_BAD_PAYLOAD,   0,              OSDP_NAK_CMD_LENGTH     },
+        { OSDP_OK,                OSDP_REPLY_NAK, OSDP_NAK_RECORD_INVALID },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        mock_transport_t m;
+        osdp_pd_transport_t t;
+        osdp_pd_t pd;
+        keyset_app_t app = { cases[i].status, cases[i].reply_code, 0 };
+        configure_pd_sc(&pd, &m, &t);
+        osdp_pd_set_command_handler(&pd, scripted_keyset_handler, &app);
+
+        TEST_ASSERT_EQUAL_HEX8(cases[i].expected_nak,
+            keyset_under_sc(&pd, &m, OSDP_KEYSET_KEY_TYPE_SCBK,
+                            OSDP_SC_KEY_LEN));
+        TEST_ASSERT_EQUAL_UINT(1, app.keyset_calls);
+        TEST_ASSERT_EQUAL_MEMORY(kSCBK, pd.sc.scbk, OSDP_SC_KEY_LEN);
+    }
+}
+
+static void test_keyset_without_a_handler_keeps_the_key(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_sc(&pd, &m, &t);
+
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNKNOWN_CMD,
+        keyset_under_sc(&pd, &m, OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_SC_KEY_LEN));
+    TEST_ASSERT_EQUAL_MEMORY(kSCBK, pd.sc.scbk, OSDP_SC_KEY_LEN);
+}
+
+/* The handler is where an application persists the key, so it must not be
+ * offered one the PD is about to turn down. */
+static void test_keyset_the_pd_cannot_use_never_reaches_the_application(void)
+{
+    static const struct { uint8_t key_type, key_len; } cases[] = {
+        { OSDP_KEYSET_KEY_TYPE_SCBK,        8  },
+        { OSDP_KEYSET_KEY_TYPE_SCBK,        32 },
+        { OSDP_KEYSET_KEY_TYPE_SCBK_AES256, 32 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        mock_transport_t m;
+        osdp_pd_transport_t t;
+        osdp_pd_t pd;
+        keyset_app_t app = { OSDP_OK, 0, 0 };
+        configure_pd_sc(&pd, &m, &t);
+        osdp_pd_set_command_handler(&pd, scripted_keyset_handler, &app);
+
+        TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_RECORD_INVALID,
+            keyset_under_sc(&pd, &m, cases[i].key_type, cases[i].key_len));
+        TEST_ASSERT_EQUAL_UINT(0, app.keyset_calls);
+        TEST_ASSERT_EQUAL_MEMORY(kSCBK, pd.sc.scbk, OSDP_SC_KEY_LEN);
+    }
+}
+
+/* In the clear the stakes are higher: a first key also switches the PD to
+ * refusing clear-text commands, which would lock out an ACU told NAK. */
+static void test_refused_clear_text_keyset_does_not_key_the_pd(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    keyset_app_t app = { OSDP_ERR_INVALID_ARG, 0, 0 };
+    mock_init(&m, &t);
+    osdp_pd_init(&pd, 0x05);
+    osdp_pd_set_transport(&pd, &t);
+    osdp_pd_set_sc_crypto(&pd, sc_test_crypto_tiny_aes());
+    osdp_pd_set_sc_cuid(&pd, kCUID);
+    osdp_pd_set_command_handler(&pd, scripted_keyset_handler, &app);
+
+    uint8_t      payload[34];
+    const size_t len = keyset_payload(OSDP_KEYSET_KEY_TYPE_SCBK,
+                                      OSDP_SC_KEY_LEN, payload);
+    osdp_frame_t reply;
+    inject_plaintext_command(&m, OSDP_CMD_KEYSET, payload, len, 1);
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_FALSE(pd.sc.scbk_set);
+
+    /* The same command, accepted this time, does key it. */
+    app.status     = OSDP_OK;
+    m.outgoing_len = 0;
+    inject_plaintext_command(&m, OSDP_CMD_KEYSET, payload, len, 2);
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+    TEST_ASSERT_TRUE(pd.sc.scbk_set);
+    TEST_ASSERT_EQUAL_MEMORY(&payload[OSDP_KEYSET_HEADER_BYTES], pd.sc.scbk,
+                             OSDP_SC_KEY_LEN);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -2179,6 +2362,10 @@ int main(void)
     RUN_TEST(test_keyset_under_sc_rotates_scbk_without_restart);
     RUN_TEST(test_keyset_with_malformed_payload_naks_and_preserves_scbk);
     RUN_TEST(test_keyset_unsupported_key_type_naks_0x09);
+    RUN_TEST(test_keyset_the_application_refuses_keeps_the_key);
+    RUN_TEST(test_keyset_without_a_handler_keeps_the_key);
+    RUN_TEST(test_keyset_the_pd_cannot_use_never_reaches_the_application);
+    RUN_TEST(test_refused_clear_text_keyset_does_not_key_the_pd);
     RUN_TEST(test_comset_under_sc_reports_com_and_moves_address);
     /* File transfer under SC. */
     RUN_TEST(test_filetransfer_under_sc_yields_scs_18_ftstat);

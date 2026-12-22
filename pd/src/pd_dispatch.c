@@ -103,19 +103,31 @@ static void handle_filetransfer(osdp_pd_t       *pd,
     reply->payload_len = OSDP_FTSTAT_PAYLOAD_BYTES;
 }
 
-/* Apply an osdp_KEYSET the application has just agreed to ACK. The channel is
+/* The key in an osdp_KEYSET payload, or NULL if the record does not hold one
+ * this PD can use: malformed, not an SCBK, or not 16 bytes. The channel is
  * taken because a future Secure Channel version rotating a different key size
  * would need a different variant here; today every channel rotates the
- * AES-128 SCBK. A malformed or unusable key record downgrades the wire reply
- * from ACK to NAK 0x09 ("unable to process command record") and leaves the
- * stored key untouched. */
-static bool apply_keyset_for_channel(osdp_pd_t        *pd,
-                                     osdp_pd_channel_t channel,
-                                     const uint8_t    *payload,
-                                     size_t            payload_len)
+ * AES-128 SCBK. */
+static const uint8_t *usable_keyset_key(osdp_pd_channel_t channel,
+                                        const uint8_t    *payload,
+                                        size_t            payload_len)
 {
     (void)channel;
-    return osdp_pd_internal_apply_keyset(pd, payload, payload_len) == OSDP_OK;
+    osdp_keyset_cmd_t record;
+    if (osdp_keyset_decode(payload, payload_len, &record) != OSDP_OK ||
+        record.key_type   != OSDP_KEYSET_KEY_TYPE_SCBK ||
+        record.key_length != OSDP_SC_KEY_LEN) {
+        return NULL;
+    }
+    return record.key_data;
+}
+
+/* Make `key` the PD's SCBK. It takes effect on the next handshake: the live
+ * session keeps its own keys and carries on until the ACU starts another. */
+static void store_keyset_key(osdp_pd_t *pd, const uint8_t *key)
+{
+    (void)memcpy(pd->sc.scbk, key, OSDP_SC_KEY_LEN);
+    pd->sc.scbk_set = true;
 }
 
 /* ---- Status reports (osdp_LSTAT / ISTAT / OSTAT / RSTAT) --------------- */
@@ -520,6 +532,20 @@ osdp_pd_dispatch_outcome_t osdp_pd_internal_dispatch(
         return OSDP_PD_DISPATCH_SEND;
     }
 
+    /* An osdp_KEYSET this PD cannot use is refused before the application sees
+     * it. The handler is where a new key is persisted, so asking it first would
+     * let it save a key the PD then turns down, and come back up after a power
+     * cycle unable to handshake. The record is at fault rather than the command
+     * code, so this is Table 47's 0x09, not 0x03. */
+    const uint8_t *new_key = NULL;
+    if (cmd_code == OSDP_CMD_KEYSET) {
+        new_key = usable_keyset_key(channel, payload, payload_len);
+        if (new_key == NULL) {
+            nak_into(pd, OSDP_NAK_RECORD_INVALID, reply);
+            return OSDP_PD_DISPATCH_SEND;
+        }
+    }
+
     /* Everything else goes to the application. Default to ACK so a handler
      * that only inspects the code and returns OSDP_OK does the obvious thing. */
     reply->code        = OSDP_REPLY_ACK;
@@ -580,11 +606,11 @@ osdp_pd_dispatch_outcome_t osdp_pd_internal_dispatch(
         return outcome;
     }
 
-    /* The app would ACK: if this was a KEYSET, rotate the key before the
-     * reply goes out, and downgrade to NAK 0x09 if the record is unusable. */
-    if (cmd_code == OSDP_CMD_KEYSET &&
-        !apply_keyset_for_channel(pd, channel, payload, payload_len)) {
-        nak_into(pd, OSDP_NAK_RECORD_INVALID, reply);
+    /* Rotate the key only when the ACU is about to hear ACK. The reply code is
+     * the test, not the outcome: a refusal is a SEND too, and rotating on one
+     * would leave the ACU holding the old key and the PD the new one. */
+    if (new_key != NULL && reply->code == OSDP_REPLY_ACK) {
+        store_keyset_key(pd, new_key);
     }
 
     return OSDP_PD_DISPATCH_SEND;

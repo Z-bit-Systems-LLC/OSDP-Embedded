@@ -1213,10 +1213,10 @@ the command** and **persisting the key**.
 
 ### What the library does
 
-When your command handler returns `OSDP_OK` for an `osdp_KEYSET`, the PD —
-*before* it transmits the ACK — decodes the payload and, if it is a
-well-formed 16-byte SCBK (`key_type` = `OSDP_KEYSET_KEY_TYPE_SCBK`,
-`key_length` = 16), overwrites the stored key in `pd.sc.scbk`. The **live
+The PD first checks that an `osdp_KEYSET` carries a well-formed 16-byte SCBK
+(`key_type` = `OSDP_KEYSET_KEY_TYPE_SCBK`, `key_length` = 16), and only then
+calls your command handler. If the handler ACKs it, the PD overwrites the
+stored key in `pd.sc.scbk` *before* it transmits the ACK. The **live
 SC session keeps running untouched**: the session keys, SQN counters, and
 `established` flag are all left alone. The rotated key matters only for the
 *next* handshake, which the ACU initiates whenever it chooses — typically
@@ -1230,16 +1230,20 @@ key selector.
 > key. The re-handshake only succeeds because the PD actually stored the
 > key the KEYSET carried — which is the proof the rotation took effect.
 
-If your handler does **not** ACK the KEYSET (it returns
-`OSDP_ERR_NOT_SUPPORTED`, or no handler is bound), the PD NAKs and
-**nothing rotates**. A PD that wants to support re-keying must therefore
-handle `OSDP_CMD_KEYSET` and return `OSDP_OK`.
+If your handler does **not** ACK the KEYSET (it returns an error, sets
+`reply->code` to something else, or no handler is bound), **nothing rotates**.
+A PD that wants to support re-keying must therefore handle `OSDP_CMD_KEYSET`
+and return `OSDP_OK`.
+
+> **v0.1.28 to v1.0.1 got this wrong.** They rotated the key even when the
+> handler refused it, leaving the PD on the new key and the ACU on the old one.
+> They also called the handler before checking the key.
 
 ### Rejections leave the stored key intact
 
-If the handler ACKs but the payload can't be applied, the PD automatically
-demotes the wire reply from ACK to **`NAK 0x09`
-(`OSDP_NAK_RECORD_INVALID`)** and the stored SCBK is **never overwritten**.
+If the PD can't use the key, it answers **`NAK 0x09`
+(`OSDP_NAK_RECORD_INVALID`)** without calling your handler, and the stored
+SCBK is **never overwritten**.
 Every malformed-but-recognized KEYSET maps to 0x09 — the spec's "Unable to
 process command record" (Table 47) — because the PD *does* implement
 KEYSET; 0x03 "Unknown Command Code" is reserved for command codes the PD
@@ -1265,11 +1269,10 @@ it. Decode and store it there, then reload it at boot with
 
 ```c
 case OSDP_CMD_KEYSET: {
-    osdp_keyset_cmd_t ks;
-    if (osdp_keyset_decode(payload, len, &ks) == OSDP_OK &&
-        ks.key_type   == OSDP_KEYSET_KEY_TYPE_SCBK &&
-        ks.key_length == OSDP_SC_KEY_LEN) {
-        secure_store_scbk(ks.key_data);   /* 16 bytes → your key store */
+    osdp_keyset_cmd_t ks;                 /* the PD has already checked type and length */
+    if (osdp_keyset_decode(payload, len, &ks) != OSDP_OK ||
+        !secure_store_scbk(ks.key_data)) {
+        return OSDP_ERR_INVALID_ARG;      /* NAK 0x09; the PD keeps its old key */
     }
     reply->code = OSDP_REPLY_ACK;         /* library rotates pd.sc.scbk after this returns OK */
     reply->payload = NULL; reply->payload_len = 0;
@@ -1277,9 +1280,9 @@ case OSDP_CMD_KEYSET: {
 }
 ```
 
-Gate your store on the same checks the library uses (SCBK type, 16 bytes)
-so you never persist a key the library then rejects. At startup, load the
-persisted key back *before* the first `CHLNG`:
+If the key can't be saved, refuse the command as shown, so the ACU doesn't
+move to a key the PD will have forgotten after a power cycle. At startup, load
+the persisted key back *before* the first `CHLNG`:
 
 ```c
 uint8_t scbk[OSDP_SC_KEY_LEN];
