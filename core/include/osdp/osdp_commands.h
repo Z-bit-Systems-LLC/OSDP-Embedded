@@ -215,7 +215,7 @@ osdp_status_t osdp_comset_build(const osdp_comset_cmd_t *in,
  * osdp_KEYSET (0x75) — rotate the PD's Secure Channel Base Key.
  *
  * Wire layout (spec 6.x / Annex B):
- *   byte 0    : key_type   — 0x01 = SCBK; other values reserved.
+ *   byte 0    : key_type   — 0x01 = SCBK, 0x02 = AES-256 SCBK (OSDP 3).
  *   byte 1    : key_length — must match the payload bytes that follow.
  *   bytes 2.. : key_data   — `key_length` bytes of new key material.
  *
@@ -224,9 +224,12 @@ osdp_status_t osdp_comset_build(const osdp_comset_cmd_t *in,
  * envelope generically; consumers MUST validate key_type / key_length
  * against what they're prepared to apply.
  *
- * The PD-side state machine in `osdp::pd` applies a well-formed
- * SCBK KEYSET inline (writes pd->sc.scbk, keeps the existing SC
- * session running) — the next handshake will use the rotated key.
+ * The PD-side state machine in `osdp::pd` refuses a key it cannot use
+ * before the command handler sees it, and applies the rest once the
+ * handler ACKs: into pd->osdp3.scbk when it arrived in an OSDP 3
+ * session, which takes only key_type 0x02, otherwise into pd->sc.scbk,
+ * which takes only 0x01. The existing SC session keeps running; the next
+ * handshake will use the rotated key.
  * ====================================================================== */
 
 #define OSDP_KEYSET_HEADER_BYTES 2U

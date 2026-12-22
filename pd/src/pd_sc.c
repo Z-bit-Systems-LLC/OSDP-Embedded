@@ -258,11 +258,11 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd,
         &pd->sc.crypto, &pd->sc.session, cmd,
         pd->rx_plain, pd->rx_plain_cap, &plaintext_len);
     if (s != OSDP_OK) {
-        /* MAC mismatch or decrypt failure: silent drop. The ACU will
-         * time out and re-issue, which is the protocol's expected
-         * recovery path (spec D.6). Sending a NAK with a wrong MAC
-         * would only confuse the chain further. BAD_CRC is how the unwrap
-         * reports a MAC mismatch, and nothing else there returns it. */
+        /* BAD_CRC is how the unwrap reports a MAC mismatch, and nothing else
+         * there returns it. process_frame answers that and ends the session
+         * (spec D.6). Any other failure, such as a payload larger than
+         * rx_plain, is dropped in silence and the session kept: the MAC
+         * verified, so the two chains are still in step. */
         if (s == OSDP_ERR_BAD_CRC) {
             *authentic = false;
         }

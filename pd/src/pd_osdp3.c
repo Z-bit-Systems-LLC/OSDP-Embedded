@@ -62,32 +62,6 @@ static osdp_status_t build_handshake_reply(osdp_pd_t          *pd,
     return osdp_frame_build(&reply, pd->tx, pd->tx_cap, out_len);
 }
 
-/* Apply an OSDP 3 KEYSET (KeyType 0x02, 32-byte AES-256 SCBK) arriving
- * under the secure channel. Like OSDP 2, the rotated key takes effect on
- * the NEXT handshake; the live session keeps running. Returns
- * OSDP_ERR_BAD_PAYLOAD for a malformed / wrong-type / wrong-length
- * record so the caller can NAK 0x09; the stored SCBK is untouched on
- * failure. */
-osdp_status_t osdp_pd_internal_apply_osdp3_keyset(osdp_pd_t     *pd,
-                                                const uint8_t *payload,
-                                                size_t         payload_len)
-{
-    osdp_keyset_cmd_t parsed;
-    const osdp_status_t s = osdp_keyset_decode(payload, payload_len, &parsed);
-    if (s != OSDP_OK) {
-        return s;
-    }
-    if (parsed.key_type != OSDP_KEYSET_KEY_TYPE_SCBK_AES256) {
-        return OSDP_ERR_BAD_PAYLOAD;
-    }
-    if (parsed.key_length != OSDP3_KEY_LEN || parsed.key_data == NULL) {
-        return OSDP_ERR_BAD_PAYLOAD;
-    }
-    (void)memcpy(pd->osdp3.scbk, parsed.key_data, OSDP3_KEY_LEN);
-    pd->osdp3.scbk_set = true;
-    return OSDP_OK;
-}
-
 /* ---- SCS_21: osdp_CHLNG → SCS_22: osdp_CCRYPT ------------------------- */
 
 static size_t handle_chlng(osdp_pd_t *pd, const osdp_frame_t *cmd)
@@ -247,10 +221,12 @@ static size_t handle_operational(osdp_pd_t *pd, const osdp_frame_t *cmd,
         &pd->osdp3.crypto, &pd->osdp3.session, cmd,
         &cmd_code, pd->rx_plain, pd->rx_plain_cap, &plaintext_len);
     if (s != OSDP_OK) {
-        /* Tag mismatch / decrypt failure: silent drop, let the ACU
-         * time out and recover (annex Error Recovery). Every failure counts
-         * as unauthenticated: GCM verifies as it decrypts, so nothing about a
-         * frame that failed here has been shown to come from the ACU. */
+        /* process_frame answers this and ends the session (spec D.6). Every
+         * failure counts as unauthenticated: GCM verifies as it decrypts, so
+         * nothing about a frame that failed here has been shown to come from
+         * the ACU. That includes one too large for rx_plain, and there is no
+         * keeping that session either: the ACU's message counter has moved on
+         * and this PD's has not. */
         *authentic = false;
         return 0;
     }

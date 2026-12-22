@@ -84,14 +84,6 @@ osdp_pd_dispatch_outcome_t osdp_pd_internal_dispatch(
  * the caller falls through to the application handler. Defined in pd.c. */
 bool osdp_pd_internal_dequeue_event(osdp_pd_t *pd, osdp_pd_reply_t *reply);
 
-/* Decode a KEYSET payload carrying a 32-byte AES-256 SCBK (key_type 0x02)
- * and apply it to pd->osdp3.scbk. The OSDP 3 counterpart of
- * osdp_pd_internal_apply_keyset, with the same "next handshake uses the new
- * key; the live session keeps running" semantic. Defined in pd_osdp3.c. */
-osdp_status_t osdp_pd_internal_apply_osdp3_keyset(osdp_pd_t     *pd,
-                                                const uint8_t *payload,
-                                                size_t         payload_len);
-
 /* Whether the PD has enough Secure Channel configuration to even
  * attempt the handshake. */
 bool osdp_pd_internal_sc_configured(const osdp_pd_t *pd);
@@ -105,8 +97,8 @@ bool osdp_pd_internal_osdp3_configured(const osdp_pd_t *pd);
  * SCS_25/27 traffic unwraps, dispatches to the application handler
  * with plaintext, and wraps the reply as SCS_28. Returns the byte
  * count written into the bound TX buffer, or 0 if no reply should be sent.
- * Clears *authentic when the frame's GCM tag did not verify, and otherwise
- * leaves it alone. */
+ * Clears *authentic when the frame did not decrypt and verify, which the
+ * caller answers by ending the session, and otherwise leaves it alone. */
 size_t osdp_pd_internal_handle_osdp3_into_tx(osdp_pd_t          *pd,
                                            const osdp_frame_t *cmd,
                                            bool               *authentic);
@@ -133,8 +125,8 @@ osdp_status_t osdp_pd_internal_build_reply(osdp_pd_t             *pd,
  * traffic dispatches into the existing application handler with
  * plaintext (in subsequent commits). Returns the byte count written
  * into the bound TX buffer, or 0 if no reply should be transmitted.
- * Clears *authentic when the frame's MAC did not verify, and otherwise
- * leaves it alone. */
+ * Clears *authentic when the frame's MAC did not verify, which the caller
+ * answers by ending the session, and otherwise leaves it alone. */
 size_t osdp_pd_internal_handle_sc_into_tx(osdp_pd_t          *pd,
                                           const osdp_frame_t *cmd,
                                           bool               *authentic);
@@ -184,32 +176,6 @@ osdp_status_t osdp_pd_internal_observe_command(osdp_pd_t     *pd,
                                                uint8_t        cmd_code,
                                                const uint8_t *payload,
                                                size_t         payload_len);
-
-/* Decode a KEYSET payload and, if it carries a valid 16-byte SCBK,
- * copy the new key into pd->sc.scbk (and set the `scbk_set` flag).
- * Called by both the plaintext and SC dispatch paths after the
- * application handler has indicated it would ACK — so the agreed-
- * upon semantic is "the PD ACKs the KEYSET, then the next handshake
- * uses the rotated key".
- *
- * Crucially, the existing SC session (s_enc / s_mac1 / s_mac2,
- * SQN counters, etc.) is left intact. The ACU is responsible for
- * initiating a fresh handshake when it wants the new key to take
- * effect on the wire.
- *
- * Returns:
- *   OSDP_OK                    — key applied successfully.
- *   OSDP_ERR_BAD_PAYLOAD       — wire layout malformed (caller
- *                                should override the ACK with NAK
- *                                0x09 so the ACU sees the failure).
- *   OSDP_ERR_NOT_SUPPORTED     — key_type other than SCBK (0x01)
- *                                or key_length other than 16
- *                                (caller should override with NAK
- *                                0x03).
- */
-osdp_status_t osdp_pd_internal_apply_keyset(osdp_pd_t      *pd,
-                                            const uint8_t  *payload,
-                                            size_t          payload_len);
 
 /* Decode an inbound osdp_COMSET payload, run it through the application's
  * `decide` hook (if any), clamp an out-of-range address to the current one,

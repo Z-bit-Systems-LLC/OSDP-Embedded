@@ -584,6 +584,41 @@ static void test_reply_lost_on_the_wire_is_recovered_by_a_resend(void)
     resend_id_after_timeout(&r);
 }
 
+/* Two MAC chains out of step cannot be brought back by a resend. The PD says so
+ * at once (spec D.6) rather than leaving the ACU to run into the offline
+ * timeout, so the ACU knows which command went unprocessed and both sides are
+ * ready for a new handshake. */
+static void test_mac_chains_out_of_step_recover_without_a_timeout(void)
+{
+    rig_t r;
+    rig_init(&r);
+    run_handshake(&r);
+    r.sc_event.call_count = 0;
+
+    /* The ACU's next command chains from the MAC of the PD's last reply. */
+    r.acu_slots[0].sc_session.last_inbound_mac[0] ^= 0x01U;
+
+    const uint8_t reply_type = 0x00;
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_send_command(&r.acu, PD_ADDRESS, OSDP_CMD_ID,
+                              &reply_type, 1));
+    cycle(&r, 1);
+
+    TEST_ASSERT_EQUAL(0U, r.timeout.call_count);
+    TEST_ASSERT_EQUAL(1U, r.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_ID, r.reply.last.cmd_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, r.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_ENCRYPTION_REQUIRED,
+                           r.reply.last_payload[0]);
+    TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
+    TEST_ASSERT_FALSE(osdp_pd_sc_established(&r.pd));
+
+    r.sc_event.call_count = 0;
+    r.reply.call_count    = 0;
+    run_handshake(&r);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -596,5 +631,6 @@ int main(void)
     RUN_TEST(test_send_command_after_session_loss_is_plaintext);
     RUN_TEST(test_command_lost_on_the_wire_is_recovered_by_a_resend);
     RUN_TEST(test_reply_lost_on_the_wire_is_recovered_by_a_resend);
+    RUN_TEST(test_mac_chains_out_of_step_recover_without_a_timeout);
     return UNITY_END();
 }

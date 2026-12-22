@@ -431,8 +431,9 @@ mutate library-owned state and/or mandate a specific reply the app shouldn't
 have to synthesize. Both the plaintext (`pd/src/pd.c`) and Secure Channel
 (`pd/src/pd_sc.c`) dispatch paths intercept them identically.
 
-- **`osdp_KEYSET`** — flows to `cmd_cb` (the app ACKs it), then the core
-  applies the new SCBK in place. See the Secure Channel conventions below.
+- **`osdp_KEYSET`** — the core checks the key, `cmd_cb` decides, and the core
+  applies the new SCBK in place only if the reply is an ACK. See the Secure
+  Channel conventions below.
 - **`osdp_COMSET`** — handled entirely by the core: it never reaches
   `cmd_cb`. The library builds the mandated `osdp_COM` reply and switches
   `pd->address` for it (the state machine owns the address — it filters
@@ -745,20 +746,24 @@ that aren't explicit in the spec:
   - **The refused SQN becomes the new reference.** Holding the old one would
     let an ACU that keeps counting land back on the last accepted SQN, where
     an identical POLL would be answered from the cache with a stale reply.
-  - **A frame that fails its MAC or its check characters never moves the
+  - **A frame that fails its MAC or its check characters never becomes the
     reference**, or one bad frame would get the next good command refused.
+    When it ends a session, the reference is forgotten with it.
     `osdp_BUSY` does move it: it clears the retransmit cache only.
 - **KEYSET rotates the SCBK in place; the current SC session keeps
-  running.** When a well-formed `osdp_KEYSET` (key_type=SCBK,
-  key_length=16) is accepted by the application handler, the PD-side
-  dispatch path applies the new key into `pd->sc.scbk` and ACKs.
+  running.** Three steps, in this order (`pd/src/pd_dispatch.c`):
+  1. The core checks the record. One it cannot use (header length mismatch,
+     key_type other than SCBK, key_length other than 16) is answered NAK 0x09
+     (`OSDP_NAK_RECORD_INVALID`) and never reaches `cmd_cb`, because that is
+     where an application persists the key.
+  2. `cmd_cb` decides.
+  3. The key goes into `pd->sc.scbk` **only if the reply is `osdp_ACK`**. Test
+     the reply code, not the dispatch outcome: a refusal is a `SEND` too, and
+     v0.1.28..v1.0.1 rotated the key on one, stranding the ACU on the old key.
+
   Session keys (`s_enc`, `s_mac1`, `s_mac2`, SQN counters) are
   intentionally left alone — the rotated key only matters for the
   *next* handshake, which the ACU initiates whenever it chooses.
-  Malformed KEYSET payloads (header length mismatch, unsupported
-  key_type) downgrade the wire reply from ACK to NAK 0x09
-  (`OSDP_NAK_RECORD_INVALID`) so the ACU sees the failure; the
-  stored SCBK is never overwritten on a bad write.
 - **Once in secure mode only the discovery commands are answered in the
   clear; sequence 0 resets a stale session but is not an escape hatch.** The
   clear-text (USC) policy has two independent parts, and both are identical
@@ -807,8 +812,16 @@ that aren't explicit in the spec:
   ACU a reply timeout to learn the same thing), so the ACU re-handshakes
   before resending. Mid-handshake, with no session yet, it stays on the
   command's SQN and the handshake survives — a corrupted CHLNG/SCRYPT is
-  just resent. Implemented in `pd/src/pd.c::reject_bad_check`, called from
+  just resent. Implemented in `pd/src/pd.c::reject_untrusted`, called from
   `osdp_pd_tick`.
+- **A command whose MAC does not verify is answered `osdp_NAK 0x06` in the
+  clear on SQN 0, and the PD drops the session.** Spec D.6 asks for exactly
+  this when "the PD identifies an issue with a session". The PD used to stay
+  silent, but chains that are out of step stay that way however often the ACU
+  resends, so every command went unanswered until the 8 s offline timeout. The
+  same `reject_untrusted` does it, called from `process_frame`. Only a MAC
+  mismatch counts: a verified command that cannot be unwrapped for another
+  reason (say, too large for `rx_plain`) is still dropped in silence.
 - **The ACU resends after `osdp_NAK 0x01` or `osdp_BUSY` on the same
   SQN**, exactly as after a timeout (spec 7.1 / 5.8 for the NAK, 5.4 for
   BUSY): the PD never processed the command, so it is still the one
@@ -900,7 +913,9 @@ that differ from OSDP 2:
     reaches it. One that moves on from a lost command fails the tag check
     instead. SCS_21/23 are checked before their handlers.
   - *Any* unwrap failure counts as unauthenticated, not just a tag mismatch,
-    since GCM verifies as it decrypts.
+    since GCM verifies as it decrypts. So a command too large for `rx_plain`
+    also gets NAK 0x06 and ends the session, where OSDP 2 stays silent: the
+    ACU's counter has moved on and the PD's has not.
   - A damaged command ends the session (NAK 0x01 on SQN 0). Keeping it would
     strand an ACU that re-encrypts its resend, because its counter has moved.
   - `osdp_PAIR`, and a POLL collecting Message 2, are checked before the
@@ -920,7 +935,7 @@ that differ from OSDP 2:
     frame may have gone out.
   - One case still costs the session: a lost `osdp_BUSY`. The PD has moved on
     from N and does not cache BUSY, so the repeat fails its tag check and the
-    session ends at the offline timeout.
+    PD ends the session with NAK 0x06.
 - **A slot runs one channel version at a time.** Starting a handshake on
   either idles the other's phase, which is what lets
   `acu.c::end_secure_channel` attribute a NAK to the right one.
@@ -930,8 +945,9 @@ that differ from OSDP 2:
   AES-256-CBC (zero IV, genuinely chained across the two blocks — NOT
   ECB), 32 bytes.
 - **KEYSET KeyType 0x02** rotates the 32-byte AES-256 SCBK in place
-  (`pd->osdp3.scbk`), same "next handshake" semantics as OSDP 2; malformed
-  records NAK 0x09.
+  (`pd->osdp3.scbk`), by the same three steps as OSDP 2. The channel picks the
+  key: an OSDP 3 session takes only type 0x02 with 32 bytes, everything else
+  only type 0x01 with 16. Any other combination is NAK 0x09.
 - **Test/tool crypto lives in `vendor/`** (`tiny-gcm` = AES-256-GCM over
   `tiny-aes256`; `tiny-kmac` = Keccak/KMAC256), never in `core/`. The
   AES-256 build renames its symbols (`AES_*`→`AES256_*`) so one binary

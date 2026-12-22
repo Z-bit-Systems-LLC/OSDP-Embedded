@@ -583,8 +583,9 @@ static void test_failed_write_is_recovered_by_a_resend(void)
 
 /* The one loss a resend cannot repair. The PD verified the command before
  * declining it, so its counter has moved past the repeated frame, and it does
- * not cache a BUSY to replay. The session ends at the offline timeout. */
-static void test_lost_busy_ends_the_session_at_the_offline_timeout(void)
+ * not cache a BUSY to replay. The repeat fails its tag, which the PD answers by
+ * ending the session, and a new handshake recovers. */
+static void test_lost_busy_ends_the_session(void)
 {
     rig_t r;
     rig_established(&r);
@@ -596,13 +597,21 @@ static void test_lost_busy_ends_the_session_at_the_offline_timeout(void)
 
     send_id(&r);
     cycle(&r, 2);
-    TEST_ASSERT_EQUAL(0U, r.reply.call_count);
-    TEST_ASSERT_TRUE(osdp_acu_is_pd_osdp3_established(&r.acu, PD_ADDRESS));
-
-    r.wire.now_ms += OSDP_ACU_OFFLINE_TIMEOUT_MS + 1U;
-    osdp_acu_tick(&r.acu);
+    TEST_ASSERT_EQUAL(1U, r.reply.call_count);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, r.reply.last.reply_code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_ENCRYPTION_REQUIRED,
+                           r.reply.last_payload[0]);
     TEST_ASSERT_EQUAL(1U, r.sc_event.call_count);
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_SESSION_LOST, r.sc_event.last.kind);
+    TEST_ASSERT_FALSE(osdp_pd_osdp3_established(&r.pd));
+
+    r.wire.pd_busy = false;
+    r.sc_event.call_count = 0;
+    r.reply.call_count    = 0;
+    run_handshake(&r);
+    send_id(&r);
+    cycle(&r, 2);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_PDID, r.reply.last.reply_code);
 }
 
 /* A PD without OSDP 3 refuses the CHLNG. The ACU reports the failure at once,
@@ -643,6 +652,6 @@ int main(void)
     RUN_TEST(test_repeated_loss_is_recovered);
     RUN_TEST(test_different_command_after_a_timeout_ends_the_session);
     RUN_TEST(test_failed_write_is_recovered_by_a_resend);
-    RUN_TEST(test_lost_busy_ends_the_session_at_the_offline_timeout);
+    RUN_TEST(test_lost_busy_ends_the_session);
     return UNITY_END();
 }

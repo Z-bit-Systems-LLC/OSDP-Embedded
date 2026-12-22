@@ -473,8 +473,9 @@ pub const OSDP_KEYSET_KEY_TYPE_SCBK: u8 = 0x01;
 /// `key_length`) followed by `key_length` bytes of new key material.
 /// For SCBK rotation, `key_type = 0x01` and `key_length = 16`.
 ///
-/// The PD-side state machine in [`crate::pd::Pd`] applies a
-/// well-formed SCBK KEYSET inline (writes the new key into the PD's
+/// The PD-side state machine in [`crate::pd::Pd`] refuses a key it
+/// cannot use before the command handler sees it, and applies the rest
+/// once the handler ACKs (writes the new key into the PD's
 /// SCBK slot, keeps the existing SC session running). The next
 /// handshake will use the rotated key — the current one is left
 /// untouched so the ACU can either keep using the live session or

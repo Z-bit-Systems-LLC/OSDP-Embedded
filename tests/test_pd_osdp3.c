@@ -465,7 +465,22 @@ static void test_operational_unknown_cmd_yields_encrypted_nak(void)
     TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNKNOWN_CMD, plain[0]);
 }
 
-static void test_operational_tampered_tag_drops_silently(void)
+/* The PD's answer to a command that failed its tag: an unencrypted osdp_NAK 0x06
+ * on SQN zero, and the session is over (spec D.6). */
+static void expect_authentication_refused(const osdp_pd_t        *pd,
+                                          const mock_transport_t *m)
+{
+    osdp_frame_t reply;
+    decode_first_outgoing(m, &reply);
+    TEST_ASSERT_FALSE(reply.has_scb);
+    TEST_ASSERT_EQUAL_UINT8(0, reply.sequence);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_size_t(1, reply.payload_len);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_ENCRYPTION_REQUIRED, reply.payload[0]);
+    TEST_ASSERT_FALSE(osdp_pd_osdp3_established(pd));
+}
+
+static void test_operational_tampered_tag_naks_and_ends_session(void)
 {
     mock_transport_t m;
     osdp_pd_transport_t t;
@@ -502,7 +517,7 @@ static void test_operational_tampered_tag_drops_silently(void)
     m.incoming_len = wire_len;
     m.outgoing_len = 0;
     osdp_pd_tick(&pd);
-    TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
+    expect_authentication_refused(&pd, &m);
 }
 
 /* ---- Sequence and damaged commands under OSDP 3 (spec 5.9, D.6) --------*/
@@ -569,9 +584,10 @@ static void test_out_of_sequence_handshake_is_refused(void)
     TEST_ASSERT_TRUE(osdp_pd_osdp3_established(&pd));
 }
 
-/* A frame that fails its tag proves nothing about who sent it, so it must not
- * become the reference that makes the ACU's next command look like a gap. */
-static void test_unverified_frame_does_not_move_the_sequence(void)
+/* A frame that fails its tag proves nothing about where the ACU is. The sequence
+ * is forgotten with the session, so a new handshake may start on any SQN: with
+ * a reference of 3 kept or taken from the forged frame, SQN 2 would be a gap. */
+static void test_unverified_frame_forgets_the_sequence(void)
 {
     mock_transport_t m;
     osdp_pd_transport_t t;
@@ -585,7 +601,7 @@ static void test_unverified_frame_does_not_move_the_sequence(void)
     forger.keys.s_enc[0] ^= 0x01u;
     osdp_frame_t tmpl = {0};
     tmpl.address    = PD_ADDR;
-    tmpl.sequence   = 2;
+    tmpl.sequence   = 3;
     tmpl.integrity  = OSDP_INTEGRITY_CRC;
     tmpl.has_scb    = true;
     tmpl.scb_length = OSDP_SCB_MIN_LEN;
@@ -596,13 +612,10 @@ static void test_unverified_frame_does_not_move_the_sequence(void)
         osdp3_wrap_frame(osdp3_test_crypto(), &forger, &tmpl, m.incoming,
                             sizeof(m.incoming), &m.incoming_len));
     osdp_pd_tick(&pd);
-    TEST_ASSERT_EQUAL_size_t(0, m.outgoing_len);
+    expect_authentication_refused(&pd, &m);
 
-    osdp_frame_t reply;
-    uint8_t code = 0, plain[32];
-    acu_send(&m, &pd, &acu, OSDP_SCS_27, OSDP_CMD_POLL, NULL, 0, 1, &reply);
-    (void)open_reply(&acu, &reply, &code, plain);
-    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, code);
+    m.outgoing_len = 0;
+    perform_osdp3_handshake(&pd, &m, &acu);   /* starts on SQN 2 */
 }
 
 static void test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session(void)
@@ -749,6 +762,74 @@ static void test_keyset_osdp3_wrong_length_naks(void)
                               plain, sizeof(plain), &plen));
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, code);
     TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_RECORD_INVALID, plain[0]);
+}
+
+typedef struct {
+    osdp_status_t status;        /* what the handler returns for KEYSET */
+    unsigned int  keyset_calls;
+} keyset_app_t;
+
+static osdp_status_t scripted_keyset_handler(void *user, uint8_t cmd_code,
+                                             const uint8_t *payload,
+                                             size_t payload_len,
+                                             osdp_pd_reply_t *reply)
+{
+    keyset_app_t *app = (keyset_app_t *)user;
+    (void)payload; (void)payload_len; (void)reply;
+    if (cmd_code != OSDP_CMD_KEYSET) {
+        return OSDP_ERR_NOT_SUPPORTED;
+    }
+    app->keyset_calls++;
+    return app->status;
+}
+
+/* Send an osdp_KEYSET for a key of `key_len` bytes in a new OSDP 3 session and
+ * check that the PD answers NAK 0x09 and keeps the keys it had. */
+static void expect_keyset_refused(keyset_app_t *app, uint8_t key_type,
+                                  uint8_t key_len)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    configure_pd_osdp3(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, scripted_keyset_handler, app);
+    osdp3_session_t acu;
+    perform_osdp3_handshake(&pd, &m, &acu);
+
+    uint8_t payload[OSDP_KEYSET_HEADER_BYTES + OSDP3_KEY_LEN];
+    payload[0] = key_type;
+    payload[1] = key_len;
+    (void)memset(&payload[OSDP_KEYSET_HEADER_BYTES], 0xA7, key_len);
+
+    osdp_frame_t reply;
+    uint8_t code = 0, plain[32];
+    acu_send(&m, &pd, &acu, OSDP_SCS_27, OSDP_CMD_KEYSET, payload,
+             OSDP_KEYSET_HEADER_BYTES + (size_t)key_len, 1, &reply);
+    TEST_ASSERT_EQUAL_size_t(1, open_reply(&acu, &reply, &code, plain));
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_RECORD_INVALID, plain[0]);
+    TEST_ASSERT_EQUAL_MEMORY(kSCBK, pd.osdp3.scbk, OSDP3_KEY_LEN);
+    TEST_ASSERT_FALSE(pd.sc.scbk_set);
+}
+
+static void test_keyset_the_application_refuses_keeps_the_key(void)
+{
+    keyset_app_t app = { OSDP_ERR_INVALID_ARG, 0 };
+    expect_keyset_refused(&app, OSDP_KEYSET_KEY_TYPE_SCBK_AES256,
+                          OSDP3_KEY_LEN);
+    TEST_ASSERT_EQUAL_UINT(1, app.keyset_calls);
+}
+
+/* An OSDP 3 session takes only its own kind of key: an OSDP 2 one is refused
+ * rather than stored for a channel the ACU did not mean. */
+static void test_keyset_the_pd_cannot_use_never_reaches_the_application(void)
+{
+    keyset_app_t app = { OSDP_OK, 0 };
+    expect_keyset_refused(&app, OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_SC_KEY_LEN);
+    expect_keyset_refused(&app, OSDP_KEYSET_KEY_TYPE_SCBK, OSDP3_KEY_LEN);
+    expect_keyset_refused(&app, OSDP_KEYSET_KEY_TYPE_SCBK_AES256,
+                          OSDP_SC_KEY_LEN);
+    TEST_ASSERT_EQUAL_UINT(0, app.keyset_calls);
 }
 
 /* ---- Clear-text policy under an established OSDP 3 session ------------------
@@ -1036,14 +1117,16 @@ int main(void)
     RUN_TEST(test_operational_poll_yields_encrypted_ack);
     RUN_TEST(test_operational_encrypted_id_round_trip);
     RUN_TEST(test_operational_unknown_cmd_yields_encrypted_nak);
-    RUN_TEST(test_operational_tampered_tag_drops_silently);
+    RUN_TEST(test_operational_tampered_tag_naks_and_ends_session);
     RUN_TEST(test_out_of_sequence_command_is_naked_inside_the_session);
     RUN_TEST(test_out_of_sequence_handshake_is_refused);
-    RUN_TEST(test_unverified_frame_does_not_move_the_sequence);
+    RUN_TEST(test_unverified_frame_forgets_the_sequence);
     RUN_TEST(test_bad_crc_during_session_naks_on_sqn_zero_and_ends_session);
     RUN_TEST(test_handshake_at_the_config_address);
     RUN_TEST(test_keyset_osdp3_rotates_scbk_without_restart);
     RUN_TEST(test_keyset_osdp3_wrong_length_naks);
+    RUN_TEST(test_keyset_the_application_refuses_keeps_the_key);
+    RUN_TEST(test_keyset_the_pd_cannot_use_never_reaches_the_application);
     RUN_TEST(test_cleartext_sqn0_resets_osdp3_session_but_enforces_allowlist);
     RUN_TEST(test_cleartext_sqn0_discovery_resets_osdp3_and_processes);
     RUN_TEST(test_cleartext_nonzero_sqn_drops_osdp3_session_with_nak);
