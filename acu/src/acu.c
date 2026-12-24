@@ -345,12 +345,25 @@ static void process_reply(osdp_acu_t *acu, const osdp_frame_t *frame)
      * gives in the meantime. The pending_code check keeps a NAK to a
      * plaintext command sent after a handshake step timed out from being
      * mistaken for a refusal of the handshake. */
-    if (nak_to_pending &&
+    const bool handshake_pending =
+        slot->waiting &&
         (slot->sc_phase == OSDP_ACU_SC_AWAITING_CCRYPT ||
          slot->sc_phase == OSDP_ACU_SC_AWAITING_RMAC_I) &&
         (slot->pending_code == OSDP_CMD_CHLNG ||
-         slot->pending_code == OSDP_CMD_SCRYPT)) {
+         slot->pending_code == OSDP_CMD_SCRYPT);
+    if (handshake_pending && nak_to_pending) {
         osdp_acu_internal_terminate_sc_on_nak(acu, slot, frame);
+        return;
+    }
+
+    /* Nothing else in the clear answers a handshake step (spec D.1.3):
+     * osdp_CCRYPT and osdp_RMAC_I carry a security block and never get here,
+     * and BUSY and NAK are dealt with above. Delivering it would hand the
+     * application, say, a card read from a device that has not shown it
+     * holds the key, as the answer to a command the application never sent.
+     * Drop it and go on waiting: the PD's own reply can still arrive, and
+     * otherwise the step times out as usual. */
+    if (handshake_pending) {
         return;
     }
 

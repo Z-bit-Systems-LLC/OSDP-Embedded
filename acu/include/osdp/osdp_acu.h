@@ -93,6 +93,10 @@ extern "C" {
  * the handshake is the one handshake reply it also sees, so it can
  * tell a refused key (0x06) from a damaged command (0x01).
  *
+ * Any other plaintext reply to CHLNG or SCRYPT, a card read included, is
+ * dropped: it comes from a device that has not shown it holds the key. The
+ * ACU keeps waiting for the real one until the reply timeout.
+ *
  * Once ESTABLISHED, every osdp_acu_send_command on that slot is
  * automatically wrapped — there is no per-command opt-out. Inbound
  * SCS_16 / SCS_18 replies are unwrapped before being delivered via

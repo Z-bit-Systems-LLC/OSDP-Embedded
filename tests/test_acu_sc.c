@@ -1548,6 +1548,102 @@ static void test_busy_to_chlng_leaves_the_handshake_to_be_restarted(void)
     TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_ESTABLISHED, events.last.kind);
 }
 
+/* Inject a plaintext card read, which anyone on the line can send. */
+static void inject_plain_card_read(mock_transport_t *m, uint8_t sequence)
+{
+    static const uint8_t raw[] = { 0x00, 0x00, 0x1A, 0x00,
+                                   0xDE, 0xAD, 0xBE, 0xEF };
+    osdp_frame_t f;
+    (void)memset(&f, 0, sizeof(f));
+    f.address     = PD_ADDRESS;
+    f.reply       = true;
+    f.sequence    = sequence;
+    f.integrity   = OSDP_INTEGRITY_CRC;
+    f.code        = OSDP_REPLY_RAW;
+    f.payload     = raw;
+    f.payload_len = sizeof(raw);
+    uint8_t buf[32]; size_t built = 0;
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_frame_build(&f, buf, sizeof(buf), &built));
+    mock_reset_incoming(m);
+    (void)memcpy(m->incoming, buf, built);
+    m->incoming_len = built;
+}
+
+/* A card read in reply to osdp_CHLNG or osdp_SCRYPT comes from a device that
+ * has not shown it holds the key, so the application must not see it. The PD's
+ * own reply can still follow, and the handshake completes on it. */
+static void test_card_read_in_reply_to_a_handshake_step_is_dropped(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t events = {0}; reply_capture_t replies = {0};
+    configure_acu_sc(&acu, slots, &t, &m, &events, &replies);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, false));
+    uint8_t rnd_a[OSDP_SC_RND_LEN];
+    uint8_t chlng_seq;
+    consume_chlng(&m, 1U, rnd_a, &chlng_seq);
+    inject_plain_card_read(&m, chlng_seq);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL(0U, replies.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+
+    mock_reset_incoming(&m);
+    build_and_inject_ccrypt(&m, chlng_seq, 1U, kSCBK, rnd_a, NULL);
+    m.outgoing_len = 0;
+    osdp_acu_tick(&acu);
+    uint8_t server_crypto[OSDP_SC_CRYPTOGRAM_LEN];
+    uint8_t scrypt_seq;
+    consume_scrypt(&m, 1U, server_crypto, &scrypt_seq);
+    inject_plain_card_read(&m, scrypt_seq);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL(0U, replies.call_count);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+
+    mock_reset_incoming(&m);
+    build_and_inject_rmac_i(&m, scrypt_seq, 0x01U, kSCBK, rnd_a, server_crypto);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_TRUE(osdp_acu_is_pd_sc_established(&acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL(1U, events.call_count);
+    TEST_ASSERT_EQUAL(OSDP_ACU_SC_EVENT_ESTABLISHED, events.last.kind);
+    TEST_ASSERT_EQUAL(0U, replies.call_count);
+}
+
+static void count_timeout(void *user, const osdp_acu_timeout_event_t *e)
+{
+    TEST_ASSERT_EQUAL_HEX8(OSDP_CMD_CHLNG, e->cmd_code);
+    (*(unsigned int *)user)++;
+}
+
+/* When nothing else follows, the step times out as if the line had been
+ * silent, so the application hears about it. A dropped reply does not count
+ * as the PD being online either. */
+static void test_handshake_step_answered_by_a_card_read_times_out(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t events = {0}; reply_capture_t replies = {0};
+    unsigned int timeouts = 0;
+    configure_acu_sc(&acu, slots, &t, &m, &events, &replies);
+    osdp_acu_set_timeout_handler(&acu, count_timeout, &timeouts);
+
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, false));
+    uint8_t rnd_a[OSDP_SC_RND_LEN];
+    uint8_t chlng_seq;
+    consume_chlng(&m, 1U, rnd_a, &chlng_seq);
+    inject_plain_card_read(&m, chlng_seq);
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_online(&acu, PD_ADDRESS));
+
+    m.now_ms = OSDP_ACU_REPLY_TIMEOUT_MS + 1U;
+    osdp_acu_tick(&acu);
+    TEST_ASSERT_EQUAL_UINT(1U, timeouts);
+    TEST_ASSERT_EQUAL(0U, replies.call_count);
+    TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1585,5 +1681,8 @@ int main(void)
     RUN_TEST(test_busy_during_session_keeps_it_and_the_resend_is_identical);
     RUN_TEST(test_stray_busy_during_session_does_not_reset_it);
     RUN_TEST(test_busy_to_chlng_leaves_the_handshake_to_be_restarted);
+    /* Replies that do not belong to the handshake. */
+    RUN_TEST(test_card_read_in_reply_to_a_handshake_step_is_dropped);
+    RUN_TEST(test_handshake_step_answered_by_a_card_read_times_out);
     return UNITY_END();
 }

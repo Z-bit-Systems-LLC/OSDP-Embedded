@@ -742,6 +742,14 @@ that aren't explicit in the spec:
     handshake command), or the offline timeout fires while still in
     `AWAITING_*`.
 
+  **Any other plaintext reply to CHLNG / SCRYPT is dropped, and the step
+  stays outstanding.** Spec D.1.3 allows only CCRYPT and RMAC_I there, and a
+  sender that has not proved it holds the key must not reach `reply_cb`:
+  v1.0.1 and earlier delivered an osdp_RAW sent that way as a card read. It
+  does not end the handshake, or anyone on the line could, and it does not
+  count as the PD being online. The step then times out through `timeout_cb`
+  if the real reply never comes. `acu/src/acu.c::process_reply`.
+
   **A NAK that ends the session reaches `reply_cb` first**, carrying the
   command it answers, then the SC event fires — so the application sees
   *why* (`0x01` damaged in transit, `0x06` the PD wants a fresh session)
