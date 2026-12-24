@@ -622,6 +622,8 @@ for the full explainer.
   OSDP standard and for publishing
   [libosdp-conformance](https://github.com/Security-Industry-Association/libosdp-conformance),
   whose captures validate our framing byte-for-byte.
+- **Vivek Vardhan** ([VivekVardhanArrabelli](https://github.com/VivekVardhanArrabelli)
+  on GitHub) — for security findings that led to fixes in this library.
 - **[tiny-AES-c](https://github.com/kokke/tiny-AES-c)** (Unlicense) — the AES-128
   primitive used by tests and host tools. Production builds bind their own.
 - **[wolfSSL](https://github.com/wolfSSL/wolfssl)** (GPLv3 or commercial) —
