@@ -123,6 +123,7 @@ fn secure_channel(pd: &mut Pd, installation_key: [u8; 16]) {
 
     // Mentioned in the notes under the snippet:
     pd.set_sc_scbk_d(osdp_embedded::sc::scbk_default());
+    pd.clear_sc_scbk();
     let _ = pd.sc_established();
 }
 

@@ -112,18 +112,27 @@ static const uint8_t kRndA[OSDP_SC_RND_LEN] = {
 
 /* ---- Helpers -----------------------------------------------------------*/
 
-/* Set up a PD with all SC config (both SCBK and SCBK-D) so tests can
- * pick which one to use via the CHLNG selector byte. */
-static void configure_pd_sc(osdp_pd_t *pd, mock_transport_t *m,
-                            osdp_pd_transport_t *t)
+/* Set up a PD in installation mode: SCBK-D is the only key it holds, so
+ * handshakes use selector 0. */
+static void configure_pd_install_mode(osdp_pd_t *pd, mock_transport_t *m,
+                                      osdp_pd_transport_t *t)
 {
     mock_init(m, t);
     osdp_pd_init(pd, 0x05);
     osdp_pd_set_transport(pd, t);
     osdp_pd_set_sc_crypto(pd, sc_test_crypto_tiny_aes());
-    osdp_pd_set_sc_scbk  (pd, kSCBK);
     osdp_pd_set_sc_scbk_d(pd, kSCBK_D);
     osdp_pd_set_sc_cuid  (pd, kCUID);
+}
+
+/* Set up a PD that holds an SCBK, so handshakes use selector 1. It is given
+ * SCBK-D as well, as an application that always sets both would, and has to
+ * refuse it. */
+static void configure_pd_sc(osdp_pd_t *pd, mock_transport_t *m,
+                            osdp_pd_transport_t *t)
+{
+    configure_pd_install_mode(pd, m, t);
+    osdp_pd_set_sc_scbk(pd, kSCBK);
 }
 
 /* Inject a SCB-bearing command for `address` at the given SCB type / data
@@ -208,7 +217,7 @@ static void test_chlng_yields_ccrypt_reply(void)
     mock_transport_t m;
     osdp_pd_transport_t t;
     osdp_pd_t pd;
-    configure_pd_sc(&pd, &m, &t);
+    configure_pd_install_mode(&pd, &m, &t);
 
     inject_sc_command(&m, OSDP_SCS_11, /*selector*/ 0  /* SCBK-D */,
                       OSDP_CMD_CHLNG, kRndA, sizeof(kRndA), 1);
@@ -363,7 +372,7 @@ static void test_chlng_with_wrong_payload_length_naks(void)
 
     /* RND.A of 7 bytes (should be 8). */
     static const uint8_t short_rnd[7] = {1,2,3,4,5,6,7};
-    inject_sc_command(&m, OSDP_SCS_11, 0, OSDP_CMD_CHLNG,
+    inject_sc_command(&m, OSDP_SCS_11, 1, OSDP_CMD_CHLNG,
                       short_rnd, sizeof(short_rnd), 1);
     osdp_pd_tick(&pd);
 
@@ -384,14 +393,14 @@ static void test_scrypt_with_bad_cryptogram_yields_status_failure(void)
     configure_pd_sc(&pd, &m, &t);
 
     /* Step 1: CHLNG (so the PD gets to "got_chlng" state). */
-    inject_sc_command(&m, OSDP_SCS_11, 0, OSDP_CMD_CHLNG,
+    inject_sc_command(&m, OSDP_SCS_11, 1, OSDP_CMD_CHLNG,
                       kRndA, sizeof(kRndA), 1);
     osdp_pd_tick(&pd);
     m.outgoing_len = 0;
 
     /* Step 2: SCRYPT with deliberately-wrong cryptogram. */
     static const uint8_t wrong[OSDP_SC_CRYPTOGRAM_LEN] = {0xFF};
-    inject_sc_command(&m, OSDP_SCS_13, 0, OSDP_CMD_SCRYPT,
+    inject_sc_command(&m, OSDP_SCS_13, 1, OSDP_CMD_SCRYPT,
                       wrong, sizeof(wrong), 2);
     osdp_pd_tick(&pd);
 
@@ -637,7 +646,7 @@ static void test_scs_15_unknown_command_yields_scs_18_nak(void)
     mock_transport_t m;
     osdp_pd_transport_t t;
     osdp_pd_t pd;
-    configure_pd_sc(&pd, &m, &t);
+    configure_pd_install_mode(&pd, &m, &t);
     osdp_pd_set_command_handler(&pd, sc_app_handler, NULL);
 
     osdp_sc_session_t acu;
@@ -2209,13 +2218,14 @@ static size_t keyset_payload(uint8_t key_type, uint8_t key_len, uint8_t out[34])
     return OSDP_KEYSET_HEADER_BYTES + (size_t)key_len;
 }
 
-/* Send one osdp_KEYSET inside a new session and return the NAK code that comes
- * back, or 0 for an ACK. */
-static uint8_t keyset_under_sc(osdp_pd_t *pd, mock_transport_t *m,
-                               uint8_t key_type, uint8_t key_len)
+/* Send one osdp_KEYSET inside a new session on the key `selector` picks, and
+ * return the NAK code that comes back, or 0 for an ACK. */
+static uint8_t keyset_under_sc_on(osdp_pd_t *pd, mock_transport_t *m,
+                                  uint8_t selector,
+                                  uint8_t key_type, uint8_t key_len)
 {
     osdp_sc_session_t acu;
-    perform_handshake(pd, m, /*selector*/ 1, &acu);   /* SQN 1, 2 */
+    perform_handshake(pd, m, selector, &acu);   /* SQN 1, 2 */
 
     uint8_t      payload[34];
     osdp_frame_t cmd;
@@ -2247,6 +2257,13 @@ static uint8_t keyset_under_sc(osdp_pd_t *pd, mock_transport_t *m,
     TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
     TEST_ASSERT_EQUAL_size_t(1, plain_len);
     return plain[0];
+}
+
+/* The same, in a session on the PD's SCBK. */
+static uint8_t keyset_under_sc(osdp_pd_t *pd, mock_transport_t *m,
+                               uint8_t key_type, uint8_t key_len)
+{
+    return keyset_under_sc_on(pd, m, /*selector*/ 1, key_type, key_len);
 }
 
 static void test_keyset_the_application_refuses_keeps_the_key(void)
@@ -2350,6 +2367,219 @@ static void test_refused_clear_text_keyset_does_not_key_the_pd(void)
                              OSDP_SC_KEY_LEN);
 }
 
+/* ---- Leaving installation mode (spec D.7) ------------------------------
+ *
+ * SCBK-D is printed in the spec. Once a PD holds a key of its own, accepting
+ * SCBK-D would let anyone on the line open a session and replace that key. */
+
+/* Send an osdp_CHLNG for `selector` on SQN 0, which is in sequence whatever
+ * came before, and decode the reply. */
+static void challenge(osdp_pd_t *pd, mock_transport_t *m, uint8_t selector,
+                      osdp_frame_t *reply)
+{
+    mock_reset_incoming(m);
+    m->outgoing_len = 0;
+    inject_sc_command(m, OSDP_SCS_11, selector,
+                      OSDP_CMD_CHLNG, kRndA, sizeof(kRndA), 0);
+    osdp_pd_tick(pd);
+    decode_first_outgoing(m, reply);
+}
+
+static void assert_default_key_refused(osdp_pd_t *pd, mock_transport_t *m)
+{
+    osdp_frame_t reply;
+    challenge(pd, m, /*selector*/ 0, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_UNSUPPORTED_SCB, reply.payload[0]);
+}
+
+/* A key set by the application counts, in either order: this is the restart
+ * case, with a stored key loaded next to an SCBK-D that is always set. */
+static void test_keyed_pd_refuses_the_default_key(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    osdp_frame_t reply;
+
+    configure_pd_sc(&pd, &m, &t);
+    assert_default_key_refused(&pd, &m);
+    osdp_pd_set_sc_scbk_d(&pd, kSCBK_D);
+    assert_default_key_refused(&pd, &m);
+
+    /* Its own key still works, and a session on it outlives the refusal. */
+    osdp_sc_session_t acu;
+    mock_reset_incoming(&m);
+    m.outgoing_len = 0;
+    perform_handshake(&pd, &m, /*selector*/ 1, &acu);
+    assert_default_key_refused(&pd, &m);
+    TEST_ASSERT_TRUE(osdp_pd_sc_established(&pd));
+
+    challenge(&pd, &m, /*selector*/ 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_CCRYPT, reply.code);
+}
+
+static void test_keyset_ends_installation_mode(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    keyset_app_t app = { OSDP_ERR_INVALID_ARG, 0, 0 };
+    configure_pd_install_mode(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, scripted_keyset_handler, &app);
+
+    /* Refused by the application: the PD has no key yet, so it stays. */
+    TEST_ASSERT_EQUAL_HEX8(OSDP_NAK_RECORD_INVALID,
+        keyset_under_sc_on(&pd, &m, /*selector*/ 0,
+                           OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_SC_KEY_LEN));
+    TEST_ASSERT_FALSE(pd.sc.scbk_set);
+
+    /* Accepted. The session that carried it goes on, but no new one can be
+     * opened on SCBK-D. */
+    app.status = OSDP_OK;
+    mock_reset_incoming(&m);
+    m.outgoing_len = 0;
+    TEST_ASSERT_EQUAL_HEX8(0,
+        keyset_under_sc_on(&pd, &m, /*selector*/ 0,
+                           OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_SC_KEY_LEN));
+    TEST_ASSERT_TRUE(osdp_pd_sc_established(&pd));
+    assert_default_key_refused(&pd, &m);
+}
+
+/* A handshake on SCBK-D that was under way when the PD was keyed must not
+ * finish: it would open a session on the key the PD no longer accepts. */
+static void test_default_key_handshake_cannot_finish_once_keyed(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    keyset_app_t app = { OSDP_OK, 0, 0 };
+    osdp_frame_t reply;
+    configure_pd_install_mode(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, scripted_keyset_handler, &app);
+
+    challenge(&pd, &m, /*selector*/ 0, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_CCRYPT, reply.code);
+    osdp_sc_session_keys_t keys;
+    uint8_t                server_crypto[OSDP_SC_CRYPTOGRAM_LEN];
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_derive_session_keys(sc_test_crypto_tiny_aes(),
+                                    kSCBK_D, kRndA, &keys));
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_sc_server_cryptogram(sc_test_crypto_tiny_aes(), keys.s_enc, kRndA,
+                                  &reply.payload[OSDP_SC_CUID_LEN],
+                                  server_crypto));
+
+    uint8_t      payload[34];
+    const size_t len = keyset_payload(OSDP_KEYSET_KEY_TYPE_SCBK,
+                                      OSDP_SC_KEY_LEN, payload);
+    m.outgoing_len = 0;
+    inject_plaintext_command(&m, OSDP_CMD_KEYSET, payload, len, 1);
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+
+    mock_reset_incoming(&m);
+    m.outgoing_len = 0;
+    inject_sc_command(&m, OSDP_SCS_13, /*selector*/ 0, OSDP_CMD_SCRYPT,
+                      server_crypto, sizeof(server_crypto), 2);
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    TEST_ASSERT_FALSE(osdp_pd_sc_established(&pd));
+}
+
+static osdp_status_t counting_handler(void            *user,
+                                      uint8_t          cmd_code,
+                                      const uint8_t   *payload,
+                                      size_t           payload_len,
+                                      osdp_pd_reply_t *reply)
+{
+    unsigned int *calls = (unsigned int *)user;
+    (void)payload; (void)payload_len; (void)reply;
+    calls[cmd_code]++;
+    return OSDP_OK;
+}
+
+/* Every command code there is, sent in the clear to a PD that osdp_KEYSET has
+ * just keyed. Only the three commands spec D.1 lists may be acted on, on
+ * SQN 0 or any other. Each frame carries a well-formed osdp_KEYSET payload,
+ * so a gap would show as a changed key as well. */
+static void test_newly_keyed_pd_answers_only_discovery_in_the_clear(void)
+{
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    unsigned int calls[256] = {0};
+    configure_pd_install_mode(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, counting_handler, calls);
+    TEST_ASSERT_EQUAL_HEX8(0,
+        keyset_under_sc_on(&pd, &m, /*selector*/ 0,
+                           OSDP_KEYSET_KEY_TYPE_SCBK, OSDP_SC_KEY_LEN));
+    TEST_ASSERT_EQUAL_UINT(1, calls[OSDP_CMD_KEYSET]);
+    (void)memset(calls, 0, sizeof(calls));
+
+    uint8_t key[OSDP_SC_KEY_LEN];
+    (void)memcpy(key, pd.sc.scbk, sizeof(key));
+    uint8_t other_key[OSDP_KEYSET_HEADER_BYTES + OSDP_SC_KEY_LEN];
+    (void)memset(other_key, 0x5E, sizeof(other_key));
+    other_key[0] = OSDP_KEYSET_KEY_TYPE_SCBK;
+    other_key[1] = OSDP_SC_KEY_LEN;
+
+    for (unsigned int code = 0; code <= 0xFFU; code++) {
+        const bool allowed = code == OSDP_CMD_ID || code == OSDP_CMD_CAP ||
+                             code == OSDP_CMD_COMSET;
+        for (uint8_t sequence = 0; sequence <= 1U; sequence++) {
+            osdp_frame_t reply;
+            m.outgoing_len = 0;
+            inject_plaintext_command(&m, (uint8_t)code, other_key,
+                                     sizeof(other_key), sequence);
+            osdp_pd_tick(&pd);
+            decode_first_outgoing(&m, &reply);
+
+            const bool refused = reply.code == OSDP_REPLY_NAK &&
+                                 reply.payload[0] == OSDP_NAK_ENCRYPTION_REQUIRED;
+            TEST_ASSERT_EQUAL_MESSAGE(!allowed, refused, "wrong command refused");
+        }
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(
+            (code == OSDP_CMD_ID || code == OSDP_CMD_CAP) ? 2U : 0U,
+            calls[code], "wrong command reached the application");
+    }
+    TEST_ASSERT_EQUAL_MEMORY(key, pd.sc.scbk, sizeof(key));
+}
+
+/* A factory reset: without its key the PD is back in installation mode, and
+ * without SCBK-D too it has no Secure Channel at all. */
+static void test_clearing_the_keys(void)
+{
+    static const uint8_t zeros[OSDP_SC_KEY_LEN] = {0};
+    mock_transport_t m;
+    osdp_pd_transport_t t;
+    osdp_pd_t pd;
+    osdp_frame_t reply;
+    configure_pd_sc(&pd, &m, &t);
+    osdp_pd_set_command_handler(&pd, sc_app_handler, NULL);
+
+    osdp_pd_clear_sc_scbk(&pd);
+    TEST_ASSERT_EQUAL_MEMORY(zeros, pd.sc.scbk, OSDP_SC_KEY_LEN);
+    challenge(&pd, &m, /*selector*/ 1, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_NAK, reply.code);
+    challenge(&pd, &m, /*selector*/ 0, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_CCRYPT, reply.code);
+    m.outgoing_len = 0;
+    inject_plaintext_command(&m, OSDP_CMD_POLL, NULL, 0, 0);
+    osdp_pd_tick(&pd);
+    decode_first_outgoing(&m, &reply);
+    TEST_ASSERT_EQUAL_HEX8(OSDP_REPLY_ACK, reply.code);
+
+    osdp_pd_clear_sc_scbk_d(&pd);
+    TEST_ASSERT_EQUAL_MEMORY(zeros, pd.sc.scbk_d, OSDP_SC_KEY_LEN);
+    assert_default_key_refused(&pd, &m);
+
+    osdp_pd_clear_sc_scbk(NULL);
+    osdp_pd_clear_sc_scbk_d(NULL);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -2382,6 +2612,12 @@ int main(void)
     RUN_TEST(test_keyset_without_a_handler_keeps_the_key);
     RUN_TEST(test_keyset_the_pd_cannot_use_never_reaches_the_application);
     RUN_TEST(test_refused_clear_text_keyset_does_not_key_the_pd);
+    /* Leaving installation mode. */
+    RUN_TEST(test_keyed_pd_refuses_the_default_key);
+    RUN_TEST(test_keyset_ends_installation_mode);
+    RUN_TEST(test_default_key_handshake_cannot_finish_once_keyed);
+    RUN_TEST(test_newly_keyed_pd_answers_only_discovery_in_the_clear);
+    RUN_TEST(test_clearing_the_keys);
     RUN_TEST(test_comset_under_sc_reports_com_and_moves_address);
     /* File transfer under SC. */
     RUN_TEST(test_filetransfer_under_sc_yields_scs_18_ftstat);

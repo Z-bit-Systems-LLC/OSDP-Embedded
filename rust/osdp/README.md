@@ -201,8 +201,10 @@ pd.set_sc_scbk(&installation_key); // 16 bytes from secure storage
 **Notes:** keep the SCBK in a secure element or protected flash, never in plain
 application flash. `set_sc_scbk_d(osdp_embedded::sc::scbk_default())` enables the
 spec's well-known install-time key and is meant for commissioning only. A PD
-holding an operational SCBK refuses clear-text commands outside the discovery
-allowlist (`osdp_ID`, `osdp_CAP`, `osdp_COMSET`) with NAK 0x06. Check
+holding an operational SCBK, whether set here or by an `osdp_KEYSET` it
+acknowledged, refuses that key, and refuses clear-text commands outside the
+discovery allowlist (`osdp_ID`, `osdp_CAP`, `osdp_COMSET`) with NAK 0x06. For a
+factory reset, erase your stored key and call `pd.clear_sc_scbk()`. Check
 `pd.sc_established()` to see whether a session is up.
 
 ### Observing what the reader is showing

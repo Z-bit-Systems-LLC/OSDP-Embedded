@@ -845,6 +845,16 @@ osdp_status_t osdp_acu_set_pd_scbk_d(osdp_acu_t   *acu,
     return OSDP_OK;
 }
 
+osdp_status_t osdp_acu_clear_pd_scbk_d(osdp_acu_t *acu, uint8_t pd_address)
+{
+    if (acu == NULL) return OSDP_ERR_INVALID_ARG;
+    osdp_acu_pd_slot_t *slot = find_slot_by_address(acu, pd_address);
+    if (slot == NULL) return OSDP_ERR_INVALID_ARG;
+    (void)memset(slot->scbk_d, 0, OSDP_SC_KEY_LEN);
+    slot->scbk_d_set = false;
+    return OSDP_OK;
+}
+
 void osdp_acu_set_sc_event_handler(osdp_acu_t           *acu,
                                    osdp_acu_sc_event_cb  cb,
                                    void                 *user)

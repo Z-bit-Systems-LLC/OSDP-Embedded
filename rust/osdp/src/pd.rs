@@ -1054,16 +1054,37 @@ impl Pd {
     /// Set the Secure Channel Base Key (SCBK), the per-installation
     /// 16-byte key used when the ACU starts a handshake with the
     /// SCBK selector.
+    ///
+    /// Holding one takes the PD out of installation mode (spec D.7): it
+    /// refuses SCBK-D handshakes and restricted clear-text commands. An
+    /// `osdp_KEYSET` the PD ACKs has the same effect. Only
+    /// [`clear_sc_scbk`](Self::clear_sc_scbk) undoes it.
     pub fn set_sc_scbk(&mut self, scbk: &[u8; SC_KEY_LEN]) {
         unsafe { sys::osdp_pd_set_sc_scbk(&mut *self.inner, scbk.as_ptr()) };
+    }
+
+    /// Forget the SCBK, for a factory reset. With an SCBK-D set the PD is
+    /// back in installation mode; either way it accepts clear-text
+    /// commands again. Erase the stored copy too, or the next start brings
+    /// the key back. A session already up keeps running.
+    pub fn clear_sc_scbk(&mut self) {
+        unsafe { sys::osdp_pd_clear_sc_scbk(&mut *self.inner) };
     }
 
     /// Set the default install-time key (SCBK-D), used when the ACU
     /// starts a handshake with the SCBK-D selector. The well-known
     /// constant from the spec is available as
     /// [`sc::scbk_default()`](crate::sc::scbk_default).
+    ///
+    /// It is a published key, so the PD accepts it only while it has no
+    /// SCBK.
     pub fn set_sc_scbk_d(&mut self, scbk_d: &[u8; SC_KEY_LEN]) {
         unsafe { sys::osdp_pd_set_sc_scbk_d(&mut *self.inner, scbk_d.as_ptr()) };
+    }
+
+    /// Forget SCBK-D, so that the PD refuses it even with no SCBK set.
+    pub fn clear_sc_scbk_d(&mut self) {
+        unsafe { sys::osdp_pd_clear_sc_scbk_d(&mut *self.inner) };
     }
 
     /// Set the cUID — first 8 bytes of the PDID byte stream

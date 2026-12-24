@@ -1101,6 +1101,8 @@ void osdp_pd_set_sc_crypto(osdp_pd_t *pd, const osdp_sc_crypto_t *crypto);
 void osdp_pd_set_sc_scbk  (osdp_pd_t *pd, const uint8_t scbk[OSDP_SC_KEY_LEN]);
 void osdp_pd_set_sc_scbk_d(osdp_pd_t *pd, const uint8_t scbk_d[OSDP_SC_KEY_LEN]);
 void osdp_pd_set_sc_cuid  (osdp_pd_t *pd, const uint8_t cuid[OSDP_SC_CUID_LEN]);
+void osdp_pd_clear_sc_scbk  (osdp_pd_t *pd);
+void osdp_pd_clear_sc_scbk_d(osdp_pd_t *pd);
 bool osdp_pd_sc_established(const osdp_pd_t *pd);
 ```
 
@@ -1155,8 +1157,10 @@ Bind the crypto, the cUID, and at least one key before the first inbound
 ```c
 osdp_pd_set_sc_crypto(&pd, my_crypto);          /* AES + RNG vtable          */
 osdp_pd_set_sc_cuid  (&pd, cuid);               /* first 8 bytes of the PDID */
-osdp_pd_set_sc_scbk_d(&pd, OSDP_SCBK_DEFAULT);  /* install/dev key …         */
-osdp_pd_set_sc_scbk  (&pd, my_scbk);            /* …and/or operational key   */
+if (have_scbk)
+    osdp_pd_set_sc_scbk  (&pd, my_scbk);            /* operational key       */
+else
+    osdp_pd_set_sc_scbk_d(&pd, OSDP_SCBK_DEFAULT);  /* install/dev key       */
 ```
 
 - The **cUID** is the first 8 bytes of the PDID byte stream (vendor[3] +
@@ -1165,8 +1169,21 @@ osdp_pd_set_sc_scbk  (&pd, my_scbk);            /* …and/or operational key   *
   `cuid_from_pdid` helper does exactly this.
 - **SCBK-D** (`OSDP_SCBK_DEFAULT`, the well-known default install key) is
   used when the ACU requests the SCBK-D key selector — first-time keying
-  and development. **SCBK** is the per-installation operational key. Set
-  either or both; the ACU's `CHLNG` selects which applies.
+  and development. **SCBK** is the per-installation operational key.
+- **A PD with an SCBK refuses SCBK-D**, even if you set both. SCBK-D is
+  printed in the spec, so a PD that went on accepting it would let anyone on
+  the line open a session and replace its key. Spec D.7 calls this leaving
+  installation mode. An ACU that asks for SCBK-D gets `NAK 0x05`.
+- **For a factory reset**, erase the stored key and call
+  `osdp_pd_clear_sc_scbk()`, then set SCBK-D if you didn't before.
+  `osdp_pd_clear_sc_scbk_d()` forgets SCBK-D, for a PD that should not offer
+  it at all. Neither ends a session that is already up.
+
+> **Releases up to v1.0.1 kept accepting SCBK-D after the PD had a key**, as
+> long as SCBK-D was set too. After a KEYSET, that lasted until the PD
+> restarted; in an application that sets both keys at startup, it never ended.
+> If you can't upgrade, call `osdp_pd_set_sc_scbk_d` only when no SCBK is
+> stored, and restart the PD after its first KEYSET.
 
 ### Observe the session
 
@@ -1226,6 +1243,11 @@ SC session keeps running untouched**: the session keys, SQN counters, and
 *next* handshake, which the ACU initiates whenever it chooses — typically
 right away: it drops the session and re-runs SCS_11..14 requesting the SCBK
 key selector.
+
+A PD's first key also takes it out of installation mode. From that ACK on it
+refuses handshakes on SCBK-D, and refuses clear-text commands other than
+`osdp_ID`, `osdp_CAP` and `osdp_COMSET`. See
+[Configure keys and identity](#configure-keys-and-identity).
 
 > **Observed on the wire.** A KEYSET arrives as an encrypted **SCS_17**
 > frame; the PD answers **ACK under SCS_16** (MAC-only — an empty reply is

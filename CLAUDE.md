@@ -670,6 +670,16 @@ that aren't explicit in the spec:
   Session keys (`s_enc`, `s_mac1`, `s_mac2`, SQN counters) are
   intentionally left alone — the rotated key only matters for the
   *next* handshake, which the ACU initiates whenever it chooses.
+- **A PD that holds an SCBK refuses SCBK-D** (spec D.7, "full security"),
+  with `osdp_NAK 0x05`, even when both keys are set. SCBK-D is published, so
+  accepting it would let anyone on the line open a session, pass every
+  "secured only" check above, and KEYSET a key of their own; v1.0.1 and
+  earlier did. The rule is in `pd/src/pd_sc.c::select_handshake_key`, and
+  SCRYPT checks it again in case the PD was keyed after the CHLNG. The PD
+  keeps the SCBK-D it was given, so `osdp_pd_clear_sc_scbk` (a factory reset)
+  is enough to return to installation mode. The ACU has no such rule, because
+  it is the application that asks for a default-key handshake;
+  `osdp_acu_clear_pd_scbk_d` lets it stop being able to.
 - **Clear-text (USC) commands are refused once secure operation is
   expected.** During an *established* session (either key), ANY clear-text
   (non-SCB) command from the ACU tears the session down and is answered

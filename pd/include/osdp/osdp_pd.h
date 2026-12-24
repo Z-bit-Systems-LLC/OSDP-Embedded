@@ -1296,8 +1296,8 @@ void osdp_pd_set_keepactive_handler(osdp_pd_t *pd, osdp_pd_keepactive_cb cb,
 
 /* ---- Secure Channel configuration --------------------------------------
  *
- * All four setters are independent and opt-in. The PD only accepts
- * SCB-bearing frames once the crypto vtable has been bound AND at
+ * All four setters are opt-in and can be called in any order. The PD only
+ * accepts SCB-bearing frames once the crypto vtable has been bound AND at
  * least one of (SCBK, SCBK-D) has been set AND the cUID is known. */
 
 /* Bind the crypto HAL the PD will use for AES + RNG during SC. */
@@ -1305,14 +1305,34 @@ void osdp_pd_set_sc_crypto(osdp_pd_t              *pd,
                            const osdp_sc_crypto_t *crypto);
 
 /* Set the per-PD Secure Channel Base Key (SCBK), used when the ACU
- * requests SCS_11 with the SCBK selector (1). */
+ * requests SCS_11 with the SCBK selector (1). From then on the PD is in
+ * full security: it refuses SCBK-D, and every clear-text command except
+ * osdp_ID, osdp_CAP and osdp_COMSET. A successful osdp_KEYSET does the same. */
 void osdp_pd_set_sc_scbk(osdp_pd_t       *pd,
                          const uint8_t    scbk[OSDP_SC_KEY_LEN]);
 
 /* Set the default install key (SCBK-D), used when the ACU requests
- * SCS_11 with the SCBK-D selector (0). */
+ * SCS_11 with the SCBK-D selector (0).
+ *
+ * It is honoured only while no SCBK is set. The value is published in the
+ * spec, so a PD that went on accepting it would let anyone on the line open
+ * a session and replace its key; D.7 has the PD stop once it is keyed. Until
+ * then the ACU's request is granted, and afterwards it gets osdp_NAK 0x05. */
 void osdp_pd_set_sc_scbk_d(osdp_pd_t     *pd,
                            const uint8_t  scbk_d[OSDP_SC_KEY_LEN]);
+
+/* Forget the SCBK or the SCBK-D, wiping the stored copy.
+ *
+ * Clearing the SCBK is how a factory reset, or an installer's switch, puts a
+ * keyed PD back into installation mode: SCBK-D works again if it is still
+ * set, and clear-text commands are no longer refused. It is therefore for the
+ * application to decide, never for something that arrives on the line. The
+ * application's own stored copy of the key is its own to erase.
+ *
+ * A session already up keeps running on its session keys, as it does after an
+ * osdp_KEYSET. A handshake still in progress on the cleared key is refused. */
+void osdp_pd_clear_sc_scbk  (osdp_pd_t *pd);
+void osdp_pd_clear_sc_scbk_d(osdp_pd_t *pd);
 
 /* Set the PD's cUID — the first 8 bytes of the PDID byte stream
  * (vendor[3] + model + version + serial[0..2]) per spec D.4.3. */

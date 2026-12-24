@@ -21,15 +21,21 @@ bool osdp_pd_internal_sc_configured(const osdp_pd_t *pd)
     return pd->sc.scbk_set || pd->sc.scbk_d_set;
 }
 
-/* The active key for this handshake, or NULL if the requested
- * selector isn't configured. */
+/* The active key for this handshake, or NULL if the requested selector
+ * isn't configured or isn't allowed.
+ *
+ * SCBK-D is printed in the spec, so it authenticates nobody. It counts only
+ * while the PD holds no key of its own: D.7 has a PD leave installation mode
+ * after a successful osdp_KEYSET, and allows no SCBK-D in full security.
+ * Testing scbk_set here covers a key loaded at startup as well as one that
+ * just arrived, so an application that always sets both is safe too. */
 static const uint8_t *select_handshake_key(const osdp_pd_t *pd,
                                            uint8_t selector)
 {
     if (selector == 1U && pd->sc.scbk_set) {
         return pd->sc.scbk;
     }
-    if (selector == 0U && pd->sc.scbk_d_set) {
+    if (selector == 0U && pd->sc.scbk_d_set && !pd->sc.scbk_set) {
         return pd->sc.scbk_d;
     }
     return NULL;
@@ -171,6 +177,16 @@ static size_t handle_scrypt(osdp_pd_t *pd, const osdp_frame_t *cmd)
         return n;
     }
     if (cmd->scb_data_len < 1U || cmd->scb_data == NULL) {
+        size_t n = 0;
+        (void)osdp_pd_internal_build_nak(pd, cmd, OSDP_NAK_UNSUPPORTED_SCB, &n);
+        return n;
+    }
+    if (select_handshake_key(pd, pd->sc.key_selector) == NULL) {
+        /* The key this handshake began with has been withdrawn since: the PD
+         * was keyed between the two steps, by a clear-text osdp_KEYSET or by
+         * the application. Finishing would open a session on SCBK-D after
+         * the PD stopped accepting it. */
+        pd->sc.got_chlng = false;
         size_t n = 0;
         (void)osdp_pd_internal_build_nak(pd, cmd, OSDP_NAK_UNSUPPORTED_SCB, &n);
         return n;

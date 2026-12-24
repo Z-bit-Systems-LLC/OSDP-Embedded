@@ -1644,6 +1644,27 @@ static void test_handshake_step_answered_by_a_card_read_times_out(void)
     TEST_ASSERT_FALSE(osdp_acu_is_pd_busy(&acu, PD_ADDRESS));
 }
 
+static void test_clearing_the_default_key_refuses_a_handshake_on_it(void)
+{
+    osdp_acu_t acu; osdp_acu_pd_slot_t slots[1];
+    osdp_acu_transport_t t; mock_transport_t m;
+    sc_event_capture_t events = {0};
+    static const uint8_t zeros[OSDP_SC_KEY_LEN] = {0};
+    configure_acu_sc(&acu, slots, &t, &m, &events, NULL);
+
+    TEST_ASSERT_EQUAL(OSDP_OK, osdp_acu_clear_pd_scbk_d(&acu, PD_ADDRESS));
+    TEST_ASSERT_EQUAL_MEMORY(zeros, slots[0].scbk_d, OSDP_SC_KEY_LEN);
+    TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, /*default key*/ true));
+    TEST_ASSERT_EQUAL(OSDP_OK,
+        osdp_acu_start_sc_handshake(&acu, PD_ADDRESS, /*default key*/ false));
+
+    TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
+        osdp_acu_clear_pd_scbk_d(&acu, PD_ADDRESS + 1U));
+    TEST_ASSERT_EQUAL(OSDP_ERR_INVALID_ARG,
+        osdp_acu_clear_pd_scbk_d(NULL, PD_ADDRESS));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1684,5 +1705,6 @@ int main(void)
     /* Replies that do not belong to the handshake. */
     RUN_TEST(test_card_read_in_reply_to_a_handshake_step_is_dropped);
     RUN_TEST(test_handshake_step_answered_by_a_card_read_times_out);
+    RUN_TEST(test_clearing_the_default_key_refuses_a_handshake_on_it);
     return UNITY_END();
 }

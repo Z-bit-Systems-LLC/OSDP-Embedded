@@ -1444,6 +1444,24 @@ void osdp_pd_set_sc_scbk_d(osdp_pd_t     *pd,
     pd->sc.scbk_d_set = true;
 }
 
+void osdp_pd_clear_sc_scbk(osdp_pd_t *pd)
+{
+    if (pd == NULL) {
+        return;
+    }
+    (void)memset(pd->sc.scbk, 0, OSDP_SC_KEY_LEN);
+    pd->sc.scbk_set = false;
+}
+
+void osdp_pd_clear_sc_scbk_d(osdp_pd_t *pd)
+{
+    if (pd == NULL) {
+        return;
+    }
+    (void)memset(pd->sc.scbk_d, 0, OSDP_SC_KEY_LEN);
+    pd->sc.scbk_d_set = false;
+}
+
 void osdp_pd_set_sc_cuid(osdp_pd_t     *pd,
                          const uint8_t  cuid[OSDP_SC_CUID_LEN])
 {

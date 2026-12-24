@@ -319,10 +319,12 @@ not cover it, so a closed-source product using this port needs both.
 
 **Notes:** store the SCBK in a secure element or protected flash region, never in
 plain application flash. Use `osdp_pd_set_sc_scbk_d()` for the spec's well-known
-install-time key during commissioning only. A PD holding an operational SCBK refuses
-clear-text commands outside the discovery allowlist (`osdp_ID`, `osdp_CAP`,
-`osdp_COMSET`) with NAK 0x06, per the spec's prohibition on interleaving unsecured
-packets into a secure session.
+install-time key during commissioning only. A PD holding an operational SCBK, whether
+set here or by an `osdp_KEYSET` it acknowledged, refuses that install-time key. It
+also refuses clear-text commands outside the discovery allowlist (`osdp_ID`,
+`osdp_CAP`, `osdp_COMSET`) with NAK 0x06, per the spec's prohibition on interleaving
+unsecured packets into a secure session. For a factory reset, erase your stored key
+and call `osdp_pd_clear_sc_scbk()`.
 
 ### Observing what the reader is showing
 

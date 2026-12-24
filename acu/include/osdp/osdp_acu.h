@@ -562,6 +562,14 @@ osdp_status_t osdp_acu_set_pd_scbk_d(osdp_acu_t   *acu,
                                      uint8_t       pd_address,
                                      const uint8_t scbk_d[OSDP_SC_KEY_LEN]);
 
+/* Forget the slot's SCBK-D, wiping the stored copy. Call it once the PD has
+ * ACKed an osdp_KEYSET: spec D.7 has the ACU leave installation mode then
+ * too, and a device that answers on the published key has proved nothing.
+ * Starting a handshake with use_default_key = true is then refused with
+ * OSDP_ERR_INVALID_ARG until the key is set again. A session already up is
+ * not affected. */
+osdp_status_t osdp_acu_clear_pd_scbk_d(osdp_acu_t *acu, uint8_t pd_address);
+
 /* Bind the SC event handler. Called when a handshake completes or
  * fails cryptographically. May be NULL to detach. */
 void osdp_acu_set_sc_event_handler(osdp_acu_t           *acu,

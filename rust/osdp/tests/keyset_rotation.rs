@@ -14,6 +14,9 @@
 //!   4. Drive a fresh handshake using the rotated key from the ACU
 //!      side; it succeeds, proving the PD actually stored the new
 //!      SCBK rather than just ACK'ing the wire frame.
+//!   5. A handshake back on SCBK-D fails, because the PD left install
+//!      mode in step 3. It works again once the PD's key is cleared, and
+//!      cannot start once the ACU's copy of SCBK-D is cleared.
 //!
 //! This is the strongest available signal that `KEYSET` updates the
 //! PD's stored key without forcing a session restart.
@@ -312,16 +315,48 @@ fn keyset_rotates_pd_scbk_and_next_handshake_uses_it() {
         acu.is_pd_sc_established(PD_ADDRESS),
         "re-handshake with rotated SCBK failed on ACU — key wasn't stored"
     );
-    let cap = captured.borrow();
     // Expect 2 Established events total now (install + post-KEYSET).
-    let established_events = cap
-        .sc_events
-        .iter()
-        .filter(|(_, k)| *k == ScEventKind::Established)
-        .count();
-    assert_eq!(
-        established_events, 2,
-        "expected install + rotated-key handshake to both ESTABLISH; got events {:?}",
+    let established_events = || {
+        let cap = captured.borrow();
         cap.sc_events
+            .iter()
+            .filter(|(_, k)| *k == ScEventKind::Established)
+            .count()
+    };
+    assert_eq!(
+        established_events(),
+        2,
+        "expected install + rotated-key handshake to both ESTABLISH; got events {:?}",
+        captured.borrow().sc_events
     );
+
+    // ---- Step 5: the published key no longer opens a session ----
+    acu.start_sc_handshake(PD_ADDRESS, /*use_default_key*/ true)
+        .expect("start_sc_handshake (SCBK-D, keyed PD)");
+    cycle(&mut pd, &mut acu, 12);
+    assert!(
+        !acu.is_pd_sc_established(PD_ADDRESS),
+        "a keyed PD accepted a handshake on SCBK-D"
+    );
+    assert_eq!(established_events(), 2);
+
+    // Without its key (a factory reset), the PD is in install mode again.
+    pd.clear_sc_scbk();
+    acu.start_sc_handshake(PD_ADDRESS, /*use_default_key*/ true)
+        .expect("start_sc_handshake (SCBK-D, key cleared)");
+    cycle(&mut pd, &mut acu, 12);
+    assert!(acu.is_pd_sc_established(PD_ADDRESS));
+    assert_eq!(established_events(), 3);
+
+    // With SCBK-D gone from the PD it is refused, and with it gone from the
+    // ACU the handshake cannot even start.
+    pd.clear_sc_scbk_d();
+    acu.start_sc_handshake(PD_ADDRESS, /*use_default_key*/ true)
+        .expect("start_sc_handshake (SCBK-D cleared on the PD)");
+    cycle(&mut pd, &mut acu, 12);
+    assert!(!acu.is_pd_sc_established(PD_ADDRESS));
+    acu.clear_pd_scbk_d(PD_ADDRESS).expect("clear_pd_scbk_d");
+    assert!(acu
+        .start_sc_handshake(PD_ADDRESS, /*use_default_key*/ true)
+        .is_err());
 }

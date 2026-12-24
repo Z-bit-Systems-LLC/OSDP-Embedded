@@ -13,7 +13,8 @@
 //! Bind one [`ScCrypto`] implementation per peer:
 //!
 //!   - On a [`Pd`](crate::pd::Pd): `pd.set_sc_crypto(...)`,
-//!     `set_sc_scbk` and/or `set_sc_scbk_d`, and `set_sc_cuid`.
+//!     `set_sc_scbk` or `set_sc_scbk_d`, and `set_sc_cuid`. A PD that
+//!     holds an SCBK refuses SCBK-D, even when both are set.
 //!   - On an [`Acu`](crate::acu::Acu): `acu.set_sc_crypto(...)`, then
 //!     per-PD `set_pd_scbk` / `set_pd_scbk_d`, plus optionally
 //!     `set_sc_event_handler`. Trigger the handshake with

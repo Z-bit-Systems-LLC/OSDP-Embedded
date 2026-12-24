@@ -246,6 +246,16 @@ impl Acu {
         Error::from_status(s)
     }
 
+    /// Forget the SCBK-D for the registered PD at `pd_address`. Call it
+    /// once the PD has ACKed an `osdp_KEYSET`: spec D.7 has the ACU leave
+    /// installation mode then too. `start_sc_handshake` with
+    /// `use_default_key = true` fails until the key is set again. A
+    /// session already up is not affected.
+    pub fn clear_pd_scbk_d(&mut self, pd_address: u8) -> Result<()> {
+        let s = unsafe { sys::osdp_acu_clear_pd_scbk_d(&mut *self.inner, pd_address) };
+        Error::from_status(s)
+    }
+
     /// Bind the SC event handler. Fires on handshake completion,
     /// cryptographic failure, or session loss. Replaces any
     /// previously-set handler.

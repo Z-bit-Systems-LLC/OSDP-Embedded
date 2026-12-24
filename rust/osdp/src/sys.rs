@@ -1607,6 +1607,8 @@ mod pd_ffi {
         pub fn osdp_pd_set_sc_crypto(pd: *mut osdp_pd_t, crypto: *const osdp_sc_crypto_t);
         pub fn osdp_pd_set_sc_scbk(pd: *mut osdp_pd_t, scbk: *const u8);
         pub fn osdp_pd_set_sc_scbk_d(pd: *mut osdp_pd_t, scbk_d: *const u8);
+        pub fn osdp_pd_clear_sc_scbk(pd: *mut osdp_pd_t);
+        pub fn osdp_pd_clear_sc_scbk_d(pd: *mut osdp_pd_t);
         pub fn osdp_pd_set_sc_cuid(pd: *mut osdp_pd_t, cuid: *const u8);
         pub fn osdp_pd_sc_established(pd: *const osdp_pd_t) -> bool;
 
@@ -1846,6 +1848,7 @@ mod acu_ffi {
             pd_address: u8,
             scbk_d: *const u8,
         ) -> osdp_status_t;
+        pub fn osdp_acu_clear_pd_scbk_d(acu: *mut osdp_acu_t, pd_address: u8) -> osdp_status_t;
         pub fn osdp_acu_set_sc_event_handler(
             acu: *mut osdp_acu_t,
             cb: osdp_acu_sc_event_cb,
